@@ -9,7 +9,7 @@ Ordered by how much they block a working Bear.
 | 3 | Order of the command-line arguments a–d | invocation | confirm from the host's behaviour; until then, Bear can identify each argument by content (a directory, an `.xml`, an `.exe` name) |
 | 4 | Required content of `etc\template.xml` | every job | the host only edits sections it knows. Bear's template can be minimal, but which root element and which sections the host *requires* to exist is unknown |
 | 5 | Structure and arithmetic of the `_tpRnm.xml` normalisation file | texture lightmaps | needs a real sample, or the host's import arithmetic observed with controlled inputs |
-| 6 | Number, order and basis of the RNM coefficients, and the meaning of the "simple" coefficient | lightmap correctness | compare with the engine's published lightmap encoding; validate visually against levels baked by the original |
+| 6 | ~~Number, order and basis of the RNM coefficients, and the meaning of the "simple" coefficient~~ **Resolved** from baked data: 4 coefficients, 0–2 RNM, 3 = (L₀+L₁+L₂)/√3; scales per component ([04](04-job-output.md) §4.1) | — | — |
 | 7 | SH order and convention of probe results | probes | same as 6 |
 | 8 | Meaning of argument `f` (`true`/`false`) | — | observe which host setting toggles it |
 | 9 | Whether other hosts (other UE3 licensees, other engines) used the same interface | scope | survey |

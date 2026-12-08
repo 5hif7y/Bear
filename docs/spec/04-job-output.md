@@ -12,17 +12,35 @@ Every output file name begins with `out_` **[O]**.
 
 ## 4.1 Texture lightmaps: one image per RNM coefficient
 
-- **[O]** For each texture-mapped surface and each lightmap coefficient *i*, the host reads
+- **[O]** For each lightmap **atlas texture** and each lightmap coefficient *i*, the host reads
   `out_<mapping>_tpRnm <i>.tga`, falling back to `.dds`. There is a **space** before the index.
-- **[O]** *i* ranges over the engine's gathered-coefficient count. **[I]** That count is 4 in
-  UE3: three directional coefficients in the RNM basis, plus one "simple" (non-directional)
-  coefficient. **[?]** Confirm the count and the order.
+- **[O]** Baked levels keep the source path of every imported lightmap texture. One game's
+  corpus has 1,676 such textures in 121 levels. They show three things:
+  - `<mapping>` is the atlas texture's object path inside the level package, for example
+    `out_arena01.LightMapTexture2D_0_tpRnm 0.dds`;
+  - the format actually returned was **DDS**;
+  - *i* runs from **0 to 3**, and it matches the coefficient slot the texture ended up in, in
+    every case.
+- **[O]** There are **four coefficients**:
+  - **0–2 are directional**, in the radiosity-normal-mapping basis. In tangent space (Z = surface
+    normal) the basis vectors are b₀ = (0, √(2/3), 1/√3), b₁ = (−1/√2, −1/√6, 1/√3) and
+    b₂ = (1/√2, −1/√6, 1/√3).
+  - **3 is "simple"**, the non-directional one. In the baked data it equals
+    **(L₀ + L₁ + L₂) / √3**: the cosine projection of the directional coefficients onto the
+    normal, since each n·bᵢ = 1/√3. The ratio is constant at 1.73 over 256 atlas regions in two
+    levels.
+- **[O]** The engine decodes a texel as `sRGB→linear(texel) × scale[i]`, with one RGB scale
+  per coefficient.
 - **[O]** The images are low dynamic range. So, for each mapping, the host also reads
   `out_<mapping>_tpRnm.xml`, which holds **normalisation scales**. Elements:
   `imgMinMaxVec`, `minMaxVec`, `shape`, `ComponentMinMaxVec`, `maxVal`, plus a marker string
   `___image___`.
 - **[I]** That file gives, per image and per colour component, the range used to quantise it. The
   host multiplies the range back in.
+- **[O]** In the baked data the scales are **per component** (per mesh region of the atlas), not
+  per texture: components that share an atlas texture have different scales. That matches the
+  `ComponentMinMaxVec` element. A renderer therefore normalises each component's region of the
+  atlas independently.
 - **[?]** The exact structure and arithmetic of the normalisation file.
 
 ## 4.2 Shadow-map textures

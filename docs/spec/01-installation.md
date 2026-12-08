@@ -6,6 +6,9 @@
   it is missing.
 - **[O]** If the variable is not set, the host falls back to a default directory. **[I]** That
   directory is derived from the editor's own install path.
+- **[O]** Baked levels record where their results came from (see [04](04-job-output.md) §4.1).
+  In one game's 121 baked levels, all 8 recorded installs have the form
+  `<project>\Unreal\Beast\`, next to the engine tree, on different machines.
 
 ## Files the host checks for
 

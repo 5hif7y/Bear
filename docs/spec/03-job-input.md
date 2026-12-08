@@ -5,7 +5,9 @@
 - **[O]** A cache root with `cache\`. Under it, a per-session directory named by a GUID,
   containing `materials\` and `geometry\`. These are caches the host reuses between jobs; the
   user can clear them.
-- **[O]** A job directory with `data\`, `result\` and `temp\`. `temp\beastbake.ser` is the
+- **[O]** A job directory with `data\`, `result\` and `temp\`. For local jobs it was
+  `BEAST_ROOT\jobs\temp\`, with the renderer's results in `jobs\temp\result\`. This is observed in
+  baked levels, see [04](04-job-output.md) §4.1. `temp\beastbake.ser` is the
   host's own serialized job state; **[I]** the host uses it to import distributed jobs later.
   Bear must not touch it.
 
