@@ -10,6 +10,10 @@ Push-Location $RepoRoot
 try {
     New-Item -ItemType Directory -Force -Path "$Dest\bin", "$Dest\etc", "$Dest\jobs\temp\result" | Out-Null
 
+    if (-not (Test-Path "third_party\ufbx\bear_ufbx.lib")) {
+        & "$PSScriptRoot\build-ufbx.ps1"
+    }
+
     odin build src/bear -out:"$Dest\bin\bear.exe" -o:speed -vet -strict-style
     if ($LASTEXITCODE -ne 0) { throw "odin build failed" }
 

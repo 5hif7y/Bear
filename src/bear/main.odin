@@ -125,11 +125,18 @@ main :: proc() {
 	}
 
 	fmt.eprintfln("bear %s: received job config=%q exe=%q priority=%v", VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority)
-	if inv.resolved.config_xml != "" && !os.exists(inv.resolved.config_xml) {
+	if inv.resolved.config_xml == "" || !os.exists(inv.resolved.config_xml) {
 		fmt.eprintfln("bear: config file not found: %s", inv.resolved.config_xml)
 		os.exit(exit_code(.Missing_Input))
 	}
 
-	fmt.eprintln("bear: FBX scene import is not wired yet (core RNM baker is ready; try --demo <dir>)")
-	os.exit(exit_code(.Not_Implemented))
+	job_dir := inv.resolved.dirs[0] if inv.resolved.dir_count >= 1 else ""
+	result_dir := inv.resolved.dirs[1] if inv.resolved.dir_count >= 2 else ""
+	res := beast.run_job(inv.resolved.config_xml, job_dir, result_dir)
+	if !res.ok {
+		fmt.eprintfln("bear: job failed: %s", res.error_msg)
+		os.exit(exit_code(.Missing_Input))
+	}
+	fmt.printfln("bear %s: completed job (%d atlas(es) written)", VERSION, res.atlases_written)
+	os.exit(exit_code(.None))
 }
