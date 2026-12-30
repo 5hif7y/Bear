@@ -430,3 +430,41 @@ test_config_render_camera_preview :: proc(t: ^testing.T) {
 	out_tga, _ := filepath.join({res_dir, "cam_test.tga"}, context.temp_allocator)
 	testing.expect(t, os.exists(out_tga), "missing camera preview TGA")
 }
+
+@(test)
+test_distributed_worker_claims_and_completes_queued_job :: proc(t: ^testing.T) {
+	tmp_base, _ := os.temp_dir(context.temp_allocator)
+	queue_dir, _ := filepath.join({tmp_base, "bear_worker_queue_test"}, context.temp_allocator)
+	job_dir, _ := filepath.join({queue_dir, "job_0001"}, context.temp_allocator)
+	os.remove_all(queue_dir)
+	defer os.remove_all(queue_dir)
+
+	testing.expect(t, os.make_directory_all(job_dir) == nil, "mkdir job_dir")
+	write_local := proc(dir, name, content: string) -> bool {
+		p, _ := filepath.join({dir, name}, context.temp_allocator)
+		return os.write_entire_file(p, transmute([]u8)content) == nil
+	}
+	testing.expect(t, write_local(job_dir, "uedit.fbx", SAMPLE_UEDIT_FBX), "write uedit.fbx")
+	testing.expect(t, write_local(job_dir, "lights.fbx", SAMPLE_LIGHTS_FBX), "write lights.fbx")
+	testing.expect(t, write_local(job_dir, "files.xml", `<inputspecification version="1"><filelist><file>lights.fbx</file><file>uedit.fbx</file></filelist></inputspecification>`), "write files.xml")
+	testing.expect(t, write_local(job_dir, "config-render.xml", `<ILConfig><GISettings><enableGI>false</enableGI></GISettings><FrameSettings><width>16</width><height>16</height><outputFile>worker_cam.tga</outputFile></FrameSettings></ILConfig>`), "write config-render.xml")
+
+	testing.expect(t, submit_queued_job(job_dir, "", false), "submit_queued_job")
+
+	processed, ok := run_worker_once(queue_dir)
+	testing.expect(t, processed && ok, "worker should process queued job cleanly")
+
+	// Verify job.xml is Done / 100 and job.lock was released
+	jxml_path, _ := filepath.join({job_dir, "job.xml"}, context.temp_allocator)
+	jbytes, err := os.read_entire_file(jxml_path, context.temp_allocator)
+	testing.expect(t, err == nil, "read job.xml")
+	rec := parse_job_xml(string(jbytes))
+	testing.expect_value(t, rec.status, Job_Status.Done)
+	testing.expect_value(t, rec.progress, 100)
+
+	lock_path, _ := filepath.join({job_dir, "job.lock"}, context.temp_allocator)
+	testing.expect(t, !os.exists(lock_path), "job.lock must be released after completion")
+
+	out_tga, _ := filepath.join({job_dir, "result", "worker_cam.tga"}, context.temp_allocator)
+	testing.expect(t, os.exists(out_tga), "worker must produce result/worker_cam.tga")
+}

@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import win32 "core:sys/windows"
 
 VERSION :: "0.2.0-dev"
@@ -273,8 +274,27 @@ main :: proc() {
 		fmt.println("Usage:")
 		fmt.println("  UE3 host:  bear [--distributed] <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
 		fmt.println("  Beast CLI: bear -cfg <config.xml> [-job <dir>] [-files <files.xml>] [-out <dir>] [-priority <l|n|h>] [-dds|-tga] [-dist]")
+		fmt.println("  Worker:    bear --worker <queue_dir> [--once]")
 		fmt.println("  Demo:      bear --demo <output_dir>")
 		return
+	}
+	if len(args) >= 2 && args[0] == "--worker" {
+		queue_dir := args[1]
+		once := len(args) >= 3 && args[2] == "--once"
+		fmt.eprintfln("bear %s: worker watching queue %q (once=%v)", VERSION, queue_dir, once)
+		for {
+			processed, wok := beast.run_worker_once(queue_dir)
+			if processed {
+				fmt.eprintfln("bear: worker finished queued job (ok=%v)", wok)
+				if once {
+					os.exit(exit_code(.None if wok else .Missing_Input))
+				}
+			} else if once {
+				os.exit(exit_code(.None))
+			} else {
+				time.sleep(500 * time.Millisecond)
+			}
+		}
 	}
 	if len(args) == 2 && args[0] == "--demo" {
 		err := run_demo_bake(args[1])
@@ -365,6 +385,18 @@ main :: proc() {
 	if len(configs) == 0 {
 		fmt.eprintfln("bear: no config-*.xml found (xml=%q job_dir=%q)", inv.resolved.config_xml, job_dir)
 		os.exit(exit_code(.Missing_Input))
+	}
+
+	if distributed && len(job_dir) > 0 {
+		queue_only, has_qo := os.lookup_env("BEAR_DIST_QUEUE_ONLY", context.temp_allocator)
+		if has_qo && (queue_only == "1" || strings.equal_fold(queue_only, "true")) {
+			if beast.submit_queued_job(job_dir, explicit_files_xml, inv.use_dds) {
+				fmt.eprintfln("bear %s: queued job in %q for distributed worker", VERSION, job_dir)
+				invocation_destroy(&inv)
+				delete(configs)
+				os.exit(exit_code(.None))
+			}
+		}
 	}
 
 	dist_rec: beast.Job_Record
