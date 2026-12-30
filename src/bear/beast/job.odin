@@ -211,36 +211,65 @@ parse_config_xml :: proc(xml_text: string, allocator := context.allocator) -> Pa
 	return pc
 }
 
-// Writes `out_<mapping>_tpRnm.xml` containing per-component normalisation scales.
-// Uses the observed element names from docs/spec/04-job-output.md §4.1.
-// NOTE: Exact schema/arithmetic is still open question #5; this emits a clean,
-// self-consistent XML structure ready to be adjusted once verified against a host.
+// Writes `out_<mapping>_tpRnm.xml` containing per-component and atlas-wide normalisation scales
+// in the exact structure expected by the host (docs/spec/04-job-output.md §4.1):
+//   <RnmMinMax>
+//     <imgMinMaxVec>
+//       <ComponentMinMax><maxVal>...</maxVal></ComponentMinMax>  (12 floats: c0..c3 RGB)
+//     </imgMinMaxVec>
+//     <minMaxVec>
+//       <ShapeMinMax>
+//         <shape>ComponentName</shape>
+//         <ComponentMinMaxVec>
+//           <ComponentMinMax><maxVal>...</maxVal></ComponentMinMax>  (12 floats: c0..c3 RGB)
+//         </ComponentMinMaxVec>
+//       </ShapeMinMax>
+//     </minMaxVec>
+//   </RnmMinMax>
 write_rnm_scales_xml :: proc(output_dir: string, atlas: ^baker.Atlas_Output) -> bool {
 	b: strings.Builder
 	strings.builder_init(&b)
 	defer strings.builder_destroy(&b)
 
-	strings.write_string(&b, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
-	strings.write_string(&b, "<imgMinMaxVec>\n")
+	// Compute atlas-wide maximum across all components for the "___image___" entry.
+	img_max: [4]baker.Vec3
+	for k in 0 ..< 4 {
+		img_max[k] = {1e-4, 1e-4, 1e-4}
+	}
 	for comp in atlas.components {
-		fmt.sbprintf(&b, "  <ComponentMinMaxVec name=\"%s\">\n", comp.component_name)
-		fmt.sbprintf(
-			&b,
-			"    <shape x0=\"%d\" y0=\"%d\" x1=\"%d\" y1=\"%d\"/>\n",
-			comp.region.x0,
-			comp.region.y0,
-			comp.region.x1,
-			comp.region.y1,
-		)
+		for k in 0 ..< 4 {
+			img_max[k].x = max(img_max[k].x, comp.scales[k].x)
+			img_max[k].y = max(img_max[k].y, comp.scales[k].y)
+			img_max[k].z = max(img_max[k].z, comp.scales[k].z)
+		}
+	}
+
+	strings.write_string(&b, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	strings.write_string(&b, "<RnmMinMax>\n")
+	strings.write_string(&b, "  <imgMinMaxVec>\n")
+	for k in 0 ..< 4 {
+		s := img_max[k]
+		fmt.sbprintf(&b, "    <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.x)
+		fmt.sbprintf(&b, "    <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.y)
+		fmt.sbprintf(&b, "    <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.z)
+	}
+	strings.write_string(&b, "  </imgMinMaxVec>\n")
+	strings.write_string(&b, "  <minMaxVec>\n")
+	for comp in atlas.components {
+		strings.write_string(&b, "    <ShapeMinMax>\n")
+		fmt.sbprintf(&b, "      <shape>%s</shape>\n", comp.component_name)
+		strings.write_string(&b, "      <ComponentMinMaxVec>\n")
 		for k in 0 ..< 4 {
 			s := comp.scales[k]
-			fmt.sbprintf(&b, "    <minMaxVec index=\"%d\" image=\"___image___\">\n", k)
-			fmt.sbprintf(&b, "      <maxVal r=\"%.6f\" g=\"%.6f\" b=\"%.6f\"/>\n", s.x, s.y, s.z)
-			strings.write_string(&b, "    </minMaxVec>\n")
+			fmt.sbprintf(&b, "        <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.x)
+			fmt.sbprintf(&b, "        <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.y)
+			fmt.sbprintf(&b, "        <ComponentMinMax><maxVal>%.6f</maxVal></ComponentMinMax>\n", s.z)
 		}
-		strings.write_string(&b, "  </ComponentMinMaxVec>\n")
+		strings.write_string(&b, "      </ComponentMinMaxVec>\n")
+		strings.write_string(&b, "    </ShapeMinMax>\n")
 	}
-	strings.write_string(&b, "</imgMinMaxVec>\n")
+	strings.write_string(&b, "  </minMaxVec>\n")
+	strings.write_string(&b, "</RnmMinMax>\n")
 
 	filename := fmt.tprintf("out_%s_tpRnm.xml", atlas.name)
 	full_path, _ := filepath.join({output_dir, filename}, context.temp_allocator)

@@ -32,16 +32,21 @@ Every output file name begins with `out_` **[O]**.
 - **[O]** The engine decodes a texel as `sRGB→linear(texel) × scale[i]`, with one RGB scale
   per coefficient.
 - **[O]** The images are low dynamic range. So, for each mapping, the host also reads
-  `out_<mapping>_tpRnm.xml`, which holds **normalisation scales**. Elements:
-  `imgMinMaxVec`, `minMaxVec`, `shape`, `ComponentMinMaxVec`, `maxVal`, plus a marker string
-  `___image___`.
-- **[I]** That file gives, per image and per colour component, the range used to quantise it. The
-  host multiplies the range back in.
+  `out_<mapping>_tpRnm.xml`, which holds **normalisation scales**. The host fetches the document
+  root (any root tag name is accepted) and reads two direct child elements:
+  - `<imgMinMaxVec>`: atlas-wide fallback maxima, stored internally under the key `"___image___"`.
+    Contains 12 child elements (one per RGB channel across the 4 RNM coefficients:
+    `c0.r, c0.g, c0.b, c1.r, ..., c3.b`), each containing `<maxVal>FLOAT</maxVal>` parsed as a
+    decimal floating-point number.
+  - `<minMaxVec>`: per-component maxima. Contains one `<ShapeMinMax>` child per mesh component in
+    the atlas, each with:
+    - `<shape>COMPONENT_NAME</shape>` (non-empty component/shape identifier);
+    - `<ComponentMinMaxVec>` containing 12 `<ComponentMinMax>` children, each with
+      `<maxVal>FLOAT</maxVal>` for the 4 RNM RGB scale vectors (`ScaleVectors[0..3]`).
 - **[O]** In the baked data the scales are **per component** (per mesh region of the atlas), not
-  per texture: components that share an atlas texture have different scales. That matches the
-  `ComponentMinMaxVec` element. A renderer therefore normalises each component's region of the
-  atlas independently.
-- **[?]** The exact structure and arithmetic of the normalisation file.
+  per texture: components that share an atlas texture have different scales. A renderer therefore
+  normalises each component's region of the atlas independently and records both the per-component
+  scales in `<minMaxVec>` and the atlas-wide maxima in `<imgMinMaxVec>`.
 
 ## 4.2 Shadow-map textures
 
@@ -93,8 +98,9 @@ shadow factor.
   X×Y×Z lattice with a fixed spacing.
 - **[I]** The values are produced by `shlighting.lua`, from irradiance gathered at the points of
   `<actor>_dough.xml`.
-- **[?]** The SH order (**[I]** 2 bands / 4 coefficients, or 3 bands / 9 coefficients), and the
-  basis and normalisation convention.
+- **[O]** The probe grid stores UE3 `SHVectorRGB` entries: **3-band real spherical harmonics**
+  (order 3, `l = 0, 1, 2` → **9 coefficients per RGB channel = 27 `f32` values per point**).
+  Each channel's 9 basis values follow UE3's standard real SH ordering (`V[0..8]` for R, G, B).
 
 ## 4.5 What the host does with the results
 

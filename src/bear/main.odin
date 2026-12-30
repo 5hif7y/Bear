@@ -6,6 +6,7 @@ import "baker"
 import "beast"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 VERSION :: "0.2.0-dev"
@@ -35,28 +36,43 @@ Priority :: enum {
 	High,
 }
 
-// Invocation holds the six arguments the host passes (docs/spec/02-invocation.md).
-// Arguments a to d are kept raw and also classified heuristically (open question #3).
+// Invocation holds the six arguments the host passes (docs/spec/02-invocation.md):
+//   host order:    <job_dir> <bin_dir> <thebeast[-64].exe> <l|n|h> <files.xml> <true|false>
+//   direct config: <job_dir> <result_dir> <thebeast[-64].exe> <config-*.xml> <l|n|h> <true|false>
 Invocation :: struct {
-	raw:      [4]string, // a, b, c, d: three job paths and the renderer executable name
+	raw:      [4]string, // non-priority/non-flag arguments
 	resolved: beast.Resolved_Args,
-	priority: Priority,  // e: l / n / h
-	flag:     bool,      // f: true / false, meaning unknown (open question #8)
+	priority: Priority,  // l / n / h
+	use_dds:  bool,      // f: true (.dds) / false (.tga)
+}
+
+@(private = "file")
+parse_priority :: proc(s: string) -> (Priority, bool) {
+	switch s {
+	case "l": return .Low, true
+	case "n": return .Normal, true
+	case "h": return .High, true
+	}
+	return .Normal, false
 }
 
 parse_invocation :: proc(args: []string) -> (inv: Invocation, ok: bool) {
 	if len(args) != 6 do return {}, false
-	for i in 0 ..< 4 do inv.raw[i] = args[i]
-	inv.resolved = beast.resolve_raw_args(inv.raw)
-	switch args[4] {
-	case "l": inv.priority = .Low
-	case "n": inv.priority = .Normal
-	case "h": inv.priority = .High
-	case: return {}, false
+	// Check host order first: priority at args[3]
+	if prio, pok := parse_priority(args[3]); pok {
+		inv.priority = prio
+		inv.raw = {args[0], args[1], args[2], args[4]}
+	} else if prio2, pok2 := parse_priority(args[4]); pok2 {
+		// Backward-compatible direct-config order: priority at args[4]
+		inv.priority = prio2
+		inv.raw = {args[0], args[1], args[2], args[3]}
+	} else {
+		return {}, false
 	}
+	inv.resolved = beast.resolve_raw_args(inv.raw)
 	switch strings.to_lower(args[5], context.temp_allocator) {
-	case "true":  inv.flag = true
-	case "false": inv.flag = false
+	case "true":  inv.use_dds = true
+	case "false": inv.use_dds = false
 	case: return {}, false
 	}
 	return inv, true
@@ -119,24 +135,66 @@ main :: proc() {
 
 	inv, ok := parse_invocation(args)
 	if !ok {
-		fmt.eprintln("bear: expected 6 arguments: <a> <b> <c> <d> <l|n|h> <true|false> (see docs/spec/02-invocation.md)")
+		fmt.eprintln("bear: expected 6 arguments: <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
 		fmt.eprintln("      or: bear --demo <output_dir>")
 		os.exit(exit_code(.Bad_Arguments))
 	}
 
-	fmt.eprintfln("bear %s: received job config=%q exe=%q priority=%v", VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority)
-	if inv.resolved.config_xml == "" || !os.exists(inv.resolved.config_xml) {
-		fmt.eprintfln("bear: config file not found: %s", inv.resolved.config_xml)
+	fmt.eprintfln("bear %s: received job xml=%q exe=%q priority=%v use_dds=%v",
+		VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority, inv.use_dds)
+
+	job_dir := inv.resolved.dirs[0] if inv.resolved.dir_count >= 1 else ""
+	result_dir := ""
+	if inv.resolved.dir_count >= 2 {
+		// In host order dirs[1] is BEAST_ROOT\bin\; only treat dirs[1] as result_dir if it isn't a bin dir.
+		d1_base := strings.to_lower(filepath.base(strings.trim_right(inv.resolved.dirs[1], "\\/")), context.temp_allocator)
+		if d1_base != "bin" {
+			result_dir = inv.resolved.dirs[1]
+		}
+	}
+
+	// Collect config files to execute: either a single explicit config-*.xml, or all
+	// config-*.xml files present in job_dir when invoked with files.xml (real host flow).
+	configs: [dynamic]string
+
+	xml_base := strings.to_lower(filepath.base(inv.resolved.config_xml), context.temp_allocator)
+	if len(inv.resolved.config_xml) > 0 && xml_base != "files.xml" {
+		if !os.exists(inv.resolved.config_xml) {
+			fmt.eprintfln("bear: config file not found: %s", inv.resolved.config_xml)
+			os.exit(exit_code(.Missing_Input))
+		}
+		append(&configs, inv.resolved.config_xml)
+	} else if len(job_dir) > 0 {
+		known := [5]string{
+			"config-texture.xml",
+			"config-vertex.xml",
+			"config-shadowmaps.xml",
+			"config-shadowmapsvertex.xml",
+			"config-lightprobe.xml",
+		}
+		for name in known {
+			cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
+			if os.exists(cand) {
+				append(&configs, cand)
+			}
+		}
+	}
+
+	if len(configs) == 0 {
+		fmt.eprintfln("bear: no config-*.xml found (xml=%q job_dir=%q)", inv.resolved.config_xml, job_dir)
 		os.exit(exit_code(.Missing_Input))
 	}
 
-	job_dir := inv.resolved.dirs[0] if inv.resolved.dir_count >= 1 else ""
-	result_dir := inv.resolved.dirs[1] if inv.resolved.dir_count >= 2 else ""
-	res := beast.run_job(inv.resolved.config_xml, job_dir, result_dir)
-	if !res.ok {
-		fmt.eprintfln("bear: job failed: %s", res.error_msg)
-		os.exit(exit_code(.Missing_Input))
+	total_written := 0
+	for cfg_path in configs {
+		res := beast.run_job(cfg_path, job_dir, result_dir, inv.use_dds)
+		if !res.ok {
+			fmt.eprintfln("bear: job failed (%s): %s", cfg_path, res.error_msg)
+			os.exit(exit_code(.Missing_Input))
+		}
+		total_written += res.atlases_written
 	}
-	fmt.printfln("bear %s: completed job (%d atlas(es) written)", VERSION, res.atlases_written)
+	fmt.printfln("bear %s: completed %d config(s), %d output(s) written", VERSION, len(configs), total_written)
+	delete(configs)
 	os.exit(exit_code(.None))
 }

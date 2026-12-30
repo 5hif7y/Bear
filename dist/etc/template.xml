@@ -37,6 +37,7 @@
       <minSamples>1</minSamples>
       <maxSamples>4</maxSamples>
     </VertexBakeSamplingOptions>
+    <VertexBakeComponents/>
   </VertexBakeSettings>
   <TextureBakeSettings>
     <AASettings>
@@ -46,7 +47,11 @@
       <maxSampleRate>2</maxSampleRate>
       <filter>Box</filter>
     </AASettings>
+    <RenderComponents/>
   </TextureBakeSettings>
+  <SurfaceTransferSettings>
+    <targets/>
+  </SurfaceTransferSettings>
   <ADSSettings>
     <useSSE>AutoDetect</useSSE>
     <useInstancing>Never</useInstancing>

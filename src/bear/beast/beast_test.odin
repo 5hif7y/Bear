@@ -3,6 +3,7 @@ package beast
 import "../baker"
 import "core:os"
 import "core:path/filepath"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -200,4 +201,64 @@ test_point_cloud_bin_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, abs(pc.records[0].floats[11] - 1.2) < 1e-6, "v0[11]")
 	testing.expect_value(t, pc.records[1].index, u32(99))
 	testing.expect(t, abs(pc.records[1].floats[0] - 2.1) < 1e-6, "v1[0]")
+}
+
+@(test)
+test_write_rnm_scales_xml_host_schema :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	atlas: baker.Atlas_Output
+	atlas.name = "test_level.LightMapTexture2D_0"
+	comps := [2]baker.Component_Scale_Record{
+		{
+			component_name = "FloorMesh",
+			scales = {
+				{1.0, 2.0, 3.0},
+				{0.5, 0.6, 0.7},
+				{0.8, 0.9, 1.1},
+				{1.2, 1.3, 1.4},
+			},
+		},
+		{
+			component_name = "WallMesh",
+			scales = {
+				{4.0, 1.0, 2.0},
+				{0.2, 0.3, 0.4},
+				{0.5, 0.6, 0.7},
+				{0.8, 0.9, 1.0},
+			},
+		},
+	}
+	atlas.components = make([dynamic]baker.Component_Scale_Record)
+	defer delete(atlas.components)
+	append(&atlas.components, comps[0], comps[1])
+
+	xml_path, _ := filepath.join({tmp_root, "out_test_level.LightMapTexture2D_0_tpRnm.xml"}, context.temp_allocator)
+	defer os.remove(xml_path)
+
+	testing.expect(t, write_rnm_scales_xml(tmp_root, &atlas), "write_rnm_scales_xml failed")
+	raw, err := os.read_entire_file(xml_path, context.temp_allocator)
+	testing.expect(t, err == nil, "read scales xml")
+	text := string(raw)
+
+	// Host expects <imgMinMaxVec> and <minMaxVec> as siblings under the root element.
+	testing.expect(t, strings.contains(text, "<RnmMinMax>"), "missing root element")
+	img_block, img_ok := extract_xml_tag_first(text, "imgMinMaxVec")
+	testing.expect(t, img_ok, "missing <imgMinMaxVec>")
+	img_vals := extract_xml_tags(img_block, "maxVal", context.temp_allocator)
+	testing.expect_value(t, len(img_vals), 12)
+	testing.expect_value(t, img_vals[0], "4.000000") // max(1.0, 4.0)
+	testing.expect_value(t, img_vals[1], "2.000000") // max(2.0, 1.0)
+
+	mm_block, mm_ok := extract_xml_tag_first(text, "minMaxVec")
+	testing.expect(t, mm_ok, "missing <minMaxVec>")
+	shapes := extract_xml_tags(mm_block, "shape", context.temp_allocator)
+	testing.expect_value(t, len(shapes), 2)
+	testing.expect_value(t, shapes[0], "FloorMesh")
+	testing.expect_value(t, shapes[1], "WallMesh")
+	comp_blocks := extract_xml_tags(mm_block, "ComponentMinMaxVec", context.temp_allocator)
+	testing.expect_value(t, len(comp_blocks), 2)
+	c0_vals := extract_xml_tags(comp_blocks[0], "maxVal", context.temp_allocator)
+	testing.expect_value(t, len(c0_vals), 12)
+	testing.expect_value(t, c0_vals[0], "1.000000")
+	testing.expect_value(t, c0_vals[11], "1.400000")
 }

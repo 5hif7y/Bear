@@ -169,7 +169,9 @@ assign_default_atlas_regions :: proc(comps: []baker.Mesh_Component, atlases: ^[d
 }
 
 // Executes a Beast job directory from `config_xml_path` and writes outputs to `result_dir`.
-run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) -> Job_Run_Result {
+// When `use_dds` is true, texture lightmaps are written as DXT1 `.dds` (the host's default);
+// when false, uncompressed `.tga` is written instead.
+run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, use_dds := true) -> Job_Run_Result {
 	cfg_bytes, cfg_err := os.read_entire_file(config_xml_path, context.allocator)
 	if cfg_err != nil {
 		return Job_Run_Result{error_msg = fmt.tprintf("failed to read config %q", config_xml_path), ok = false}
@@ -365,11 +367,14 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	}
 
 	for &a in baked {
-		if !baker.write_atlas_outputs(out_dir, &a, .DDS_DXT1, false) {
-			return Job_Run_Result{error_msg = fmt.tprintf("failed writing DXT1 DDS for %q", a.name), ok = false}
-		}
-		if !baker.write_atlas_outputs(out_dir, &a, .TGA, false) {
-			return Job_Run_Result{error_msg = fmt.tprintf("failed writing TGA for %q", a.name), ok = false}
+		if use_dds {
+			if !baker.write_atlas_outputs(out_dir, &a, .DDS_DXT1, false) {
+				return Job_Run_Result{error_msg = fmt.tprintf("failed writing DXT1 DDS for %q", a.name), ok = false}
+			}
+		} else {
+			if !baker.write_atlas_outputs(out_dir, &a, .TGA, false) {
+				return Job_Run_Result{error_msg = fmt.tprintf("failed writing TGA for %q", a.name), ok = false}
+			}
 		}
 		if !write_rnm_scales_xml(out_dir, &a) {
 			return Job_Run_Result{error_msg = fmt.tprintf("failed writing scales XML for %q", a.name), ok = false}

@@ -6,22 +6,22 @@
   otherwise `BEAST_ROOT\bin\renderlocal.bat`.
 - **[O]** It passes **six arguments**, joined by single spaces:
 
-| arg | content | confidence |
+| position | content | confidence |
 | --- | --- | --- |
-| a | a path taken from the job | **[O]** a job string; **[I]** the job directory |
-| b | a path taken from the job | **[O]** a job string; **[I]** a data or result directory |
-| c | the renderer executable name: `thebeast-64.exe` or `thebeast.exe` | **[O]** value; **[I]** position |
-| d | a path taken from the job | **[O]** a job string; **[I]** the configuration file to run |
-| e | process priority: `l` (low), `n` (normal) or `h` (high) | **[O]** values; **[I]** meaning |
-| f | `true` or `false` | **[O]** values; **[?]** meaning |
+| 0 (`a`) | job root directory (`<job_dir>`, containing `config-*.xml`, `data\`, `result\`) | **[O]** |
+| 1 (`b`) | Beast binary directory (`BEAST_ROOT\bin\`) | **[O]** |
+| 2 (`c`) | renderer executable name: `thebeast-64.exe` (64-bit OS) or `thebeast.exe` (32-bit OS) | **[O]** |
+| 3 (`d`) | process priority: `l` (low), `n` (normal) or `h` (high) | **[O]** |
+| 4 (`e`) | scene file list path (`<job_dir>\data\files.xml`) | **[O]** |
+| 5 (`f`) | DDS output flag: `true` (`.dds` lightmaps) or `false` (`.tga` lightmaps) | **[O]** |
 
-**[?]** The exact order of a–d. The host builds the line by concatenation, and the mapping of
-each piece to its position has not been confirmed. See [06](06-open-questions.md).
+Paths are passed without quotes **[O]**. Hosts on paths with spaces were probably fragile.
 
-Paths are passed without quotes **[I]**. Hosts on paths with spaces were probably fragile.
-
-**[I]** The `.bat` launcher forwards its arguments to the executable named in `c`, and that is
-why the host passes the name at all. Bear's launchers can do the same, or ignore `c`.
+**[O]** The `.bat` launcher receives the job directory and `files.xml` rather than a single
+`config-*.xml`; it runs the renderer executable (`c`) over each `config-*.xml` present in the job
+directory. Bear's launchers forward all six arguments directly to `thebeast-64.exe` / `bear.exe`,
+which accepts both the host's exact 6-argument order (discovering all `config-*.xml` in the job
+directory) and direct single-config invocations.
 
 ## Synchronous and asynchronous runs
 

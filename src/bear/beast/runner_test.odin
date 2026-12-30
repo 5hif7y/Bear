@@ -96,24 +96,33 @@ test_end_to_end_beast_job_runner :: proc(t: ^testing.T) {
 	testing.expect(t, write_f(tmp_dir, "config-texture.xml", `<ILConfig xmlns:xi="http://www.w3.org/2001/XInclude"><GISettings><enableGI>true</enableGI><fgRays>8</fgRays><fgDepth>1</fgDepth></GISettings><SurfaceTransfer><xi:include href="texture_alltextures.xml"/></SurfaceTransfer></ILConfig>`), "write config-texture.xml")
 
 	cfg_path, _ := filepath.join({tmp_dir, "config-texture.xml"}, context.temp_allocator)
-	r := run_job(cfg_path, tmp_dir, res_dir)
-	testing.expectf(t, r.ok, "run_job failed: %s", r.error_msg)
+	r := run_job(cfg_path, tmp_dir, res_dir, true)
+	testing.expectf(t, r.ok, "run_job (DDS) failed: %s", r.error_msg)
 	testing.expect_value(t, r.atlases_written, 1)
 
-	// Verify all 4 DDS, 4 TGA, and _tpRnm.xml exist
-	for name in ([9]string{
+	// Verify all 4 DDS and _tpRnm.xml exist when use_dds = true
+	for name in ([5]string{
 		"out_testmap.LightMapTexture2D_0_tpRnm 0.dds",
 		"out_testmap.LightMapTexture2D_0_tpRnm 1.dds",
 		"out_testmap.LightMapTexture2D_0_tpRnm 2.dds",
 		"out_testmap.LightMapTexture2D_0_tpRnm 3.dds",
+		"out_testmap.LightMapTexture2D_0_tpRnm.xml",
+	}) {
+		p, _ := filepath.join({res_dir, name}, context.temp_allocator)
+		testing.expectf(t, os.exists(p), "missing expected DDS output: %s", name)
+	}
+
+	// Verify TGA path when use_dds = false (flag f = "false")
+	r_tga := run_job(cfg_path, tmp_dir, res_dir, false)
+	testing.expectf(t, r_tga.ok, "run_job (TGA) failed: %s", r_tga.error_msg)
+	for name in ([4]string{
 		"out_testmap.LightMapTexture2D_0_tpRnm 0.tga",
 		"out_testmap.LightMapTexture2D_0_tpRnm 1.tga",
 		"out_testmap.LightMapTexture2D_0_tpRnm 2.tga",
 		"out_testmap.LightMapTexture2D_0_tpRnm 3.tga",
-		"out_testmap.LightMapTexture2D_0_tpRnm.xml",
 	}) {
 		p, _ := filepath.join({res_dir, name}, context.temp_allocator)
-		testing.expectf(t, os.exists(p), "missing expected output: %s", name)
+		testing.expectf(t, os.exists(p), "missing expected TGA output: %s", name)
 	}
 }
 

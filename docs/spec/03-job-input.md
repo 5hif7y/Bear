@@ -111,10 +111,15 @@ overwrites these sections:
 | `ADSSettings` | `useSSE` (`AutoDetect`…), `useInstancing` (`Never`…) |
 | `RNMSettings` | `components`: `DirectLight`, `FinalGather` |
 | `FrameSettings` | `renderType` |
-| `RenderComponents`, `VertexBakeComponents` | **[?]** contents |
+| `SurfaceTransferSettings` | `targets` (XInclude to `../texture_alltextures.xml`, or inline `SurfaceTransferTexture` entries) |
+| `RenderComponents` | child of `TextureBakeSettings`; populated with `lightPass` for texture shadow-map jobs |
+| `VertexBakeComponents` | child of `VertexBakeSettings`; populated with `lightPass` for vertex shadow-map jobs |
 
-**[I]** The sections are direct children of the configuration root, and the fields are child
-elements of their section.
+**[O]** The host does not validate the root element's tag name in `etc\template.xml`; it fetches
+the document root and looks up each section by child element name (creating missing sections when
+writing, or skipping optional sections when querying with find-only). Providing all sections above
+under a single root (e.g. `<ILConfig xmlns:xi="http://www.w3.org/2001/XInclude">`) satisfies every
+host lookup.
 
 ### Which configuration files are written, and when
 
