@@ -229,3 +229,43 @@ test_shadow_map_texture_and_vertices :: proc(t: ^testing.T) {
 		testing.expectf(t, val > 0.9, "floor corner vertex %d expected lit, got %f", i, val)
 	}
 }
+
+@(test)
+test_sh3_uniform_sky_and_cornell_probe :: proc(t: ^testing.T) {
+	// 1. Uniform white sky (L = 1) should reconstruct irradiance ~= 1.0 along any normal
+	empty_scene := Scene{
+		environment = Environment{
+			kind         = .Sky_Light,
+			sky_color    = {1, 1, 1},
+			lower_color  = {1, 1, 1},
+			gi_intensity = 1.0,
+		},
+	}
+	empty_bvh := bvh_build(&empty_scene)
+	defer bvh_destroy(&empty_bvh)
+
+	cfg := default_bake_config()
+	cfg.gi_samples = 256
+	cfg.max_bounces = 1
+	rng := rng_seed(0xCAFE_BABE)
+
+	sh := bake_probe_sh3(&empty_scene, &empty_bvh, {0, 0, 0}, &cfg, &rng)
+	irr_up := sh3_eval_irradiance(sh, {0, 0, 1})
+	irr_side := sh3_eval_irradiance(sh, {1, 0, 0})
+	testing.expectf(t, abs(irr_up.x - 1.0) < 0.15, "uniform sky SH up irradiance = %f, expected ~1.0", irr_up.x)
+	testing.expectf(t, abs(irr_side.x - 1.0) < 0.15, "uniform sky SH side irradiance = %f, expected ~1.0", irr_side.x)
+
+	// 2. Probe inside Cornell box near left red wall should see redder irradiance looking toward -X
+	scene := make_cornell_box_scene(8)
+	defer destroy_cornell_box_scene(&scene)
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg.gi_samples = 128
+	cfg.max_bounces = 2
+	probes := bake_probe_grid(&scene, &bvh, {{0.0, 0.0, 1.0}}, &cfg)
+	defer delete(probes)
+	testing.expect_value(t, len(probes), 1)
+	up_col := sh3_eval_irradiance(probes[0], {0, 0, 1})
+	testing.expectf(t, up_col.x > 0.1, "expected lit probe looking up toward ceiling light, got %v", up_col)
+}

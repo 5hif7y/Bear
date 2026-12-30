@@ -224,6 +224,66 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	bvh := baker.bvh_build(&scene)
 	defer baker.bvh_destroy(&bvh)
 
+	cfg_lower := strings.to_lower(filepath.base(config_xml_path), context.temp_allocator)
+
+	// Probe volume job (`config-lightprobe.xml` or `<PointCloudBake>`)
+	if strings.contains(cfg_lower, "lightprobe") || strings.contains(string(cfg_bytes), "PointCloudBake") {
+		inputs := extract_xml_tags(string(cfg_bytes), "input")
+		outputs := extract_xml_tags(string(cfg_bytes), "outputFile")
+		defer {
+			for s in inputs do delete(s)
+			delete(inputs)
+			for s in outputs do delete(s)
+			delete(outputs)
+		}
+		written := 0
+		for inp, idx in inputs {
+			in_path := inp
+			if !filepath.is_abs(in_path) {
+				in_path, _ = filepath.join({base_dir, inp}, context.temp_allocator)
+			}
+			dbytes, derr := os.read_entire_file(in_path, context.allocator)
+			if derr != nil do continue
+			dc := parse_dough_xml(string(dbytes))
+			delete(dbytes)
+
+			positions := make([]baker.Vec3, len(dc.points))
+			for pt, pi in dc.points do positions[pi] = pt.position
+			probes := baker.bake_probe_grid(&scene, &bvh, positions, &pc.bake)
+			delete(positions)
+
+			out_pc := outputs[idx] if idx < len(outputs) else fmt.tprintf("probe_%d_result.pc", idx)
+			if !filepath.is_abs(out_pc) {
+				out_pc, _ = filepath.join({out_dir, out_pc}, context.temp_allocator)
+			}
+			if write_sh3_probes_pc(out_pc, dc.points[:], probes) {
+				written += 1
+			}
+			delete(probes)
+			dough_cloud_destroy(&dc)
+		}
+		return Job_Run_Result{atlases_written = written, ok = true}
+	}
+
+	// Vertex lightmap job (`config-vertex.xml` or `<VertexTransfer>`)
+	if strings.contains(cfg_lower, "vertex") && !strings.contains(cfg_lower, "shadow") {
+		for &c in scene.components do c.bake_vertex = true
+		vouts := baker.bake_vertices(&scene, &bvh, &pc.bake)
+		defer {
+			for &vo in vouts do baker.vertex_bake_output_destroy(&vo)
+			delete(vouts)
+		}
+		written := 0
+		for &vo, idx in vouts {
+			pc_name := fmt.tprintf("out_%s_tpRnm.pc", vo.component_name)
+			pc_path, _ := filepath.join({out_dir, pc_name}, context.temp_allocator)
+			if write_vertex_rnm_pc(pc_path, scene.components[idx].vertices, vo.samples) {
+				written += 1
+			}
+		}
+		return Job_Run_Result{atlases_written = written, ok = true}
+	}
+
 	baked := baker.bake_atlases(&scene, &bvh, &pc.bake)
 	defer {
 		for &a in baked do baker.atlas_output_destroy(&a)

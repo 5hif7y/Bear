@@ -96,3 +96,37 @@ test_distributed_job_xml_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, rec.level, "arena01")
 	testing.expect_value(t, rec.setup, "config-texture.xml")
 }
+
+@(test)
+test_parse_dough_xml :: proc(t: ^testing.T) {
+	xml := `<pointCloud>
+  <header>
+    <version>1.0</version>
+    <description>IL Point Cloud</description>
+    <numPoints>2</numPoints>
+  </header>
+  <body>
+    <doughPoint>
+      <position>1.0 2.0 3.0</position>
+      <normal>0 0 1</normal>
+      <index>10</index>
+    </doughPoint>
+    <doughPoint>
+      <position>-1.5, 0.5, 4.0</position>
+      <normal>0 1 0</normal>
+      <index>11</index>
+    </doughPoint>
+  </body>
+</pointCloud>`
+
+	dc := parse_dough_xml(xml)
+	defer dough_cloud_destroy(&dc)
+
+	testing.expect_value(t, dc.version, "1.0")
+	testing.expect_value(t, dc.description, "IL Point Cloud")
+	testing.expect_value(t, len(dc.points), 2)
+	testing.expect_value(t, dc.points[0].index, u32(10))
+	testing.expect(t, abs(dc.points[0].position.z - 3.0) < 1e-6, "p0.z")
+	testing.expect_value(t, dc.points[1].index, u32(11))
+	testing.expect(t, abs(dc.points[1].position.x - (-1.5)) < 1e-6, "p1.x")
+}
