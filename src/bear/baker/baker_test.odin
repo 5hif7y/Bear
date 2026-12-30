@@ -201,3 +201,31 @@ test_vertex_bake :: proc(t: ^testing.T) {
 		testing.expectf(t, s.simple.x > 0.0, "vertex %d expected non-zero lighting", i)
 	}
 }
+
+@(test)
+test_shadow_map_texture_and_vertices :: proc(t: ^testing.T) {
+	scene := make_cornell_box_scene(16)
+	defer destroy_cornell_box_scene(&scene)
+
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg := default_bake_config()
+	cfg.shadow_samples = 4
+
+	sm := bake_shadow_map_texture(&scene, &bvh, 0, 0, 32, 32, "Floor_Light0", &cfg)
+	defer shadow_map_output_destroy(&sm)
+
+	// Center of floor is occluded by OccluderTop; corner is directly visible to the point light.
+	center_vis := sm.values[16 * 32 + 16]
+	corner_vis := sm.values[4 * 32 + 4]
+	testing.expectf(t, center_vis < 0.1, "expected floor center occluded, got %f", center_vis)
+	testing.expectf(t, corner_vis > 0.9, "expected floor corner lit, got %f", corner_vis)
+
+	v_vis := bake_shadow_map_vertices(&scene, &bvh, 0, 0, &cfg)
+	defer delete(v_vis)
+	testing.expect_value(t, len(v_vis), 4)
+	for val, i in v_vis {
+		testing.expectf(t, val > 0.9, "floor corner vertex %d expected lit, got %f", i, val)
+	}
+}

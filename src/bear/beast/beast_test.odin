@@ -75,3 +75,24 @@ test_parse_config_xml_and_xinclude :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(pc.xincludes), 1)
 	testing.expect_value(t, pc.xincludes[0], "texture_alltextures.xml")
 }
+
+@(test)
+test_distributed_job_xml_roundtrip :: proc(t: ^testing.T) {
+	xml := `<?xml version="1.0" encoding="utf-8"?>
+<job guid="11111111-2222-3333-4444-555555555555">
+  <status>Running</status>
+  <progress>65</progress>
+  <start>2026-12-30T14:00:00</start>
+  <finish></finish>
+  <level>arena01</level>
+  <started>true</started>
+  <setup>config-texture.xml</setup>
+</job>`
+
+	rec := parse_job_xml(xml)
+	testing.expect_value(t, rec.guid, "11111111-2222-3333-4444-555555555555")
+	testing.expect_value(t, rec.status, .Running)
+	testing.expect_value(t, rec.progress, 65)
+	testing.expect_value(t, rec.level, "arena01")
+	testing.expect_value(t, rec.setup, "config-texture.xml")
+}

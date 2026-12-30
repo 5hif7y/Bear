@@ -1,0 +1,3 @@
+-- Bear placeholder for BEAST_ROOT\etc\shlighting.lua (docs/spec/01-installation.md).
+-- The host copies this file into probe jobs and fails if it is missing.
+-- Bear computes spherical-harmonics probe grids natively and ignores this script.

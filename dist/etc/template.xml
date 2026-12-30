@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Bear base configuration template (BEAST_ROOT\etc\template.xml).
+  Clean-room minimal template containing the sections observed in docs/spec/03-job-input.md §3.5.
+  The host copies and edits sections it knows before invoking Bear.
+-->
+<ILConfig xmlns:xi="http://www.w3.org/2001/XInclude">
+  <GISettings>
+    <enableGI>true</enableGI>
+    <primaryIntegrator>FinalGather</primaryIntegrator>
+    <secondaryIntegrator>PathTracer</secondaryIntegrator>
+    <diffuseBoost>1.0</diffuseBoost>
+    <primaryIntensity>1.0</primaryIntensity>
+    <secondaryIntensity>1.0</secondaryIntensity>
+    <primarySaturation>1.0</primarySaturation>
+    <secondarySaturation>1.0</secondarySaturation>
+    <fgRays>64</fgRays>
+    <fgDepth>2</fgDepth>
+  </GISettings>
+  <EnvironmentSettings>
+    <giEnvironment>None</giEnvironment>
+    <rtEnvironment>None</rtEnvironment>
+    <giEnvironmentIntensity>1.0</giEnvironmentIntensity>
+    <rtEnvironmentIntensity>1.0</rtEnvironmentIntensity>
+    <skyLightColor><r>0.0</r><g>0.0</g><b>0.0</b><a>1.0</a></skyLightColor>
+  </EnvironmentSettings>
+  <RenderSettings>
+    <bias>0.001</bias>
+    <maxRayDepth>4</maxRayDepth>
+    <shadowDepth>2</shadowDepth>
+    <maxShadowRays>4</maxShadowRays>
+    <minShadowRays>1</minShadowRays>
+  </RenderSettings>
+  <VertexBakeSettings>
+    <VertexBakeSamplingOptions>
+      <type>PerVertex</type>
+      <minSamples>1</minSamples>
+      <maxSamples>4</maxSamples>
+    </VertexBakeSamplingOptions>
+  </VertexBakeSettings>
+  <TextureBakeSettings>
+    <AASettings>
+      <samplingMode>Adaptive</samplingMode>
+      <contrast>0.05</contrast>
+      <minSampleRate>0</minSampleRate>
+      <maxSampleRate>2</maxSampleRate>
+      <filter>Box</filter>
+    </AASettings>
+  </TextureBakeSettings>
+  <ADSSettings>
+    <useSSE>AutoDetect</useSSE>
+    <useInstancing>Never</useInstancing>
+  </ADSSettings>
+  <RNMSettings>
+    <components>DirectLight</components>
+  </RNMSettings>
+  <FrameSettings>
+    <renderType>Full</renderType>
+  </FrameSettings>
+</ILConfig>
