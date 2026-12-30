@@ -1,5 +1,6 @@
 package beast
 
+import "../baker"
 import "core:testing"
 
 @(test)
@@ -129,4 +130,37 @@ test_parse_dough_xml :: proc(t: ^testing.T) {
 	testing.expect(t, abs(dc.points[0].position.z - 3.0) < 1e-6, "p0.z")
 	testing.expect_value(t, dc.points[1].index, u32(11))
 	testing.expect(t, abs(dc.points[1].position.x - (-1.5)) < 1e-6, "p1.x")
+}
+
+@(test)
+test_parse_texture_splits_regions :: proc(t: ^testing.T) {
+	xml := `<textures>
+  <texture>
+    <name>arena01.LightMapTexture2D_0</name>
+    <textureresolution><width>64</width><height>64</height></textureresolution>
+    <split>
+      <id>FloorQuad</id>
+      <textureregion><x0>4</x0><y0>8</y0><x1>36</x1><y1>40</y1></textureregion>
+    </split>
+  </texture>
+</textures>`
+
+	atlases: [dynamic]baker.Atlas_Desc
+	splits: [dynamic]Texture_Split
+	defer {
+		for a in atlases do delete(a.name)
+		delete(atlases)
+		for sp in splits do delete(sp.target_id)
+		delete(splits)
+	}
+
+	parse_texture_targets(xml, &atlases, &splits)
+	testing.expect_value(t, len(atlases), 1)
+	testing.expect_value(t, atlases[0].width, 64)
+	testing.expect_value(t, len(splits), 1)
+	testing.expect_value(t, splits[0].target_id, "FloorQuad")
+	testing.expect_value(t, splits[0].x0, 4)
+	testing.expect_value(t, splits[0].y0, 8)
+	testing.expect_value(t, splits[0].x1, 36)
+	testing.expect_value(t, splits[0].y1, 40)
 }

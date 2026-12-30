@@ -39,8 +39,11 @@ The specification is written from observed **behaviour**, for interoperability. 
 
 1. **Specification** (this version): close the *unknown* items listed in
    [`docs/spec/06-open-questions.md`](docs/spec/06-open-questions.md).
-2. **Baking core**, independent of Beast: scene → directional (RNM) lightmaps, shadow maps and
-   spherical-harmonics probe grids. A CPU path tracer first; Vulkan later.
+2. **Baking core behind a `Baker_Backend` vtable interface** (`src/bear/baker/backend.odin`,
+   Odin's equivalent of an `IRenderer` interface): scene → directional (RNM) lightmaps (DDS DXT1
+   for DirectX 9.0c / UE3 build 576, TGA, PFM), shadow maps and 3-band spherical-harmonics probe
+   grids. Uses a multithreaded CPU path tracer first (zero GPU API assumptions, works with any
+   DirectX 9.0c host); Vulkan/GPU backends are deferred behind the same interface.
 3. **Beast-compatible front end**: read the job directory, run the core, write the files the
    editor imports, and return the exit codes it understands.
 

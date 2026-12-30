@@ -17,9 +17,19 @@ Job_Run_Result :: struct {
 	ok:              bool,
 }
 
-@(private = "file")
-parse_texture_targets :: proc(xml_text: string, atlases: ^[dynamic]baker.Atlas_Desc) {
-	// Look for <texture> blocks with <name> (or <targetfile>) and <textureresolution><width>/<height>
+Texture_Split :: struct {
+	atlas_index: int,
+	target_id:   string,
+	x0, y0:      int,
+	x1, y1:      int,
+}
+
+parse_texture_targets :: proc(
+	xml_text: string,
+	atlases: ^[dynamic]baker.Atlas_Desc,
+	splits: ^[dynamic]Texture_Split,
+) {
+	// Look for <texture> blocks with <name>/<targetfile>, <textureresolution>, and <split>/<textureregion>
 	rest := xml_text
 	for {
 		idx := strings.index(rest, "<texture")
@@ -53,11 +63,64 @@ parse_texture_targets :: proc(xml_text: string, atlases: ^[dynamic]baker.Atlas_D
 			if n, nok := strconv.parse_int(v); nok && n > 0 do h = n
 		}
 
+		atlas_idx := len(atlases)
 		append(atlases, baker.Atlas_Desc{
 			name   = strings.clone(name),
 			width  = w,
 			height = h,
 		})
+
+		// Parse optional <split> entries with <id> and <textureregion>(x0, y0, x1, y1)
+		s_rest := block
+		for {
+			si := strings.index(s_rest, "<split")
+			if si < 0 do break
+			s_after := s_rest[si + len("<split"):]
+			s_end := strings.index(s_after, "</split>")
+			if s_end < 0 do break
+			s_block := s_after[:s_end]
+			s_rest = s_after[s_end + len("</split>"):]
+
+			sp := Texture_Split{atlas_index = atlas_idx}
+			if id_v, ok := extract_xml_tag_first(s_block, "id"); ok {
+				sp.target_id = strings.clone(id_v)
+			}
+			if v, ok := extract_xml_tag_first(s_block, "x0"); ok {
+				if n, nok := strconv.parse_int(v); nok do sp.x0 = n
+			}
+			if v, ok := extract_xml_tag_first(s_block, "y0"); ok {
+				if n, nok := strconv.parse_int(v); nok do sp.y0 = n
+			}
+			if v, ok := extract_xml_tag_first(s_block, "x1"); ok {
+				if n, nok := strconv.parse_int(v); nok do sp.x1 = n
+			}
+			if v, ok := extract_xml_tag_first(s_block, "y1"); ok {
+				if n, nok := strconv.parse_int(v); nok do sp.y1 = n
+			}
+			if sp.x1 > sp.x0 && sp.y1 > sp.y0 {
+				append(splits, sp)
+			} else {
+				delete(sp.target_id)
+			}
+		}
+	}
+}
+
+@(private = "file")
+apply_texture_splits :: proc(comps: []baker.Mesh_Component, splits: []Texture_Split) {
+	for sp in splits {
+		for &c in comps {
+			if len(sp.target_id) > 0 && (c.name == sp.target_id || strings.contains(c.name, sp.target_id)) {
+				c.atlas_region = baker.Atlas_Region{
+					atlas_index = sp.atlas_index,
+					x0          = sp.x0,
+					y0          = sp.y0,
+					x1          = sp.x1,
+					y1          = sp.y1,
+				}
+				break
+			}
+		}
 	}
 }
 
@@ -128,20 +191,23 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	pc := parse_config_xml(string(cfg_bytes))
 	defer parsed_config_destroy(&pc)
 
-	// Parse atlases from config + XIncludes
+	// Parse atlases and explicit splits from config + XIncludes
 	atlases: [dynamic]baker.Atlas_Desc
+	splits: [dynamic]Texture_Split
 	defer {
 		for a in atlases do delete(a.name)
 		delete(atlases)
+		for sp in splits do delete(sp.target_id)
+		delete(splits)
 	}
-	parse_texture_targets(string(cfg_bytes), &atlases)
+	parse_texture_targets(string(cfg_bytes), &atlases, &splits)
 	for inc in pc.xincludes {
 		inc_path, _ := filepath.join({cfg_dir, inc}, context.temp_allocator)
 		if !os.exists(inc_path) {
 			inc_path, _ = filepath.join({base_dir, inc}, context.temp_allocator)
 		}
 		if inc_bytes, ierr := os.read_entire_file(inc_path, context.allocator); ierr == nil {
-			parse_texture_targets(string(inc_bytes), &atlases)
+			parse_texture_targets(string(inc_bytes), &atlases, &splits)
 			delete(inc_bytes)
 		}
 	}
@@ -206,6 +272,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 		}
 	}
 
+	apply_texture_splits(ls.components[:], splits[:])
 	assign_default_atlas_regions(ls.components[:], &atlases)
 
 	env := pc.env
