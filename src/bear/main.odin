@@ -37,28 +37,146 @@ Priority :: enum {
 	High,
 }
 
-// Invocation holds the six arguments the host passes (docs/spec/02-invocation.md):
-//   host order:    <job_dir> <bin_dir> <thebeast[-64].exe> <l|n|h> <files.xml> <true|false>
-//   direct config: <job_dir> <result_dir> <thebeast[-64].exe> <config-*.xml> <l|n|h> <true|false>
+// Invocation holds the parsed arguments from either:
+//   1. UE3 host positional order:
+//        <job_dir> <bin_dir> <thebeast[-64].exe> <l|n|h> <files.xml> <true|false>
+//   2. Direct-config positional order:
+//        <job_dir> <result_dir> <thebeast[-64].exe> <config-*.xml> <l|n|h> <true|false>
+//   3. Direct Beast-style CLI flags:
+//        -cfg <config.xml> [-job <dir>] [-files <files.xml>] [-out <dir>]
+//        [-priority <l|n|h>] [-dds|-tga] [-dist] [-threads <N>] [-lic <ignored>]
 Invocation :: struct {
-	raw:      [4]string, // non-priority/non-flag arguments
-	resolved: beast.Resolved_Args,
-	priority: Priority,  // l / n / h
-	use_dds:  bool,      // f: true (.dds) / false (.tga)
+	raw:                [4]string, // non-priority/non-flag arguments (positional mode)
+	resolved:           beast.Resolved_Args,
+	priority:           Priority,  // l / n / h
+	use_dds:            bool,      // f: true (.dds) / false (.tga)
+	distributed:        bool,
+	explicit_files_xml: string,
+	result_dir:         string,
+	job_dir:            string,
+	flag_configs:       [dynamic]string,
+	used_flags:         bool,
+}
+
+invocation_destroy :: proc(inv: ^Invocation) {
+	delete(inv.flag_configs)
 }
 
 @(private = "file")
 parse_priority :: proc(s: string) -> (Priority, bool) {
-	switch s {
-	case "l": return .Low, true
-	case "n": return .Normal, true
-	case "h": return .High, true
+	switch strings.to_lower(s, context.temp_allocator) {
+	case "l", "low":    return .Low, true
+	case "n", "normal": return .Normal, true
+	case "h", "high":   return .High, true
 	}
 	return .Normal, false
 }
 
+parse_cli_flags :: proc(args: []string) -> (inv: Invocation, ok: bool) {
+	if len(args) == 0 do return {}, false
+	inv.priority = .Normal
+	inv.used_flags = true
+
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		lower := strings.to_lower(a, context.temp_allocator)
+		switch lower {
+		case "-cfg", "--cfg", "-config", "--config", "-c":
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			append(&inv.flag_configs, args[i + 1])
+			i += 2
+		case "-job", "--job", "-j", "-dir", "--dir":
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			inv.job_dir = args[i + 1]
+			i += 2
+		case "-files", "--files", "-f":
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			inv.explicit_files_xml = args[i + 1]
+			i += 2
+		case "-out", "--out", "-o", "-result", "--result":
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			inv.result_dir = args[i + 1]
+			i += 2
+		case "-priority", "--priority", "-p":
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			prio, pok := parse_priority(args[i + 1])
+			if !pok {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			inv.priority = prio
+			i += 2
+		case "-dds", "--dds", "-usedds", "--use-dds":
+			inv.use_dds = true
+			i += 1
+		case "-tga", "--tga", "-nodds", "--no-dds":
+			inv.use_dds = false
+			i += 1
+		case "-dist", "--dist", "-distributed", "--distributed":
+			inv.distributed = true
+			i += 1
+		case "-threads", "--threads", "-t", "-lic", "--lic", "-license", "--license":
+			// Accepted for compatibility with legacy Beast scripts; ignored.
+			if i + 1 >= len(args) {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+			i += 2
+		case "-verbose", "--verbose", "-quiet", "--quiet":
+			i += 1
+		case:
+			// Bare .xml argument treated as config or files.xml
+			if strings.has_suffix(lower, ".xml") {
+				if strings.to_lower(filepath.base(a), context.temp_allocator) == "files.xml" {
+					inv.explicit_files_xml = a
+				} else {
+					append(&inv.flag_configs, a)
+				}
+				i += 1
+			} else {
+				invocation_destroy(&inv)
+				return {}, false
+			}
+		}
+	}
+
+	if len(inv.flag_configs) == 0 && len(inv.job_dir) == 0 && len(inv.explicit_files_xml) == 0 {
+		invocation_destroy(&inv)
+		return {}, false
+	}
+	return inv, true
+}
+
 parse_invocation :: proc(args: []string) -> (inv: Invocation, ok: bool) {
-	if len(args) != 6 do return {}, false
+	// Flag-style invocation if any argument starts with '-' (excluding leading --distributed handled in main).
+	if len(args) > 0 && strings.has_prefix(args[0], "-") {
+		return parse_cli_flags(args)
+	}
+	if len(args) != 6 {
+		// Also try flag parser if later args contain flags (e.g. mixed bare xml + flags).
+		for a in args {
+			if strings.has_prefix(a, "-") {
+				return parse_cli_flags(args)
+			}
+		}
+		return {}, false
+	}
 	// Check host order first: priority at args[3]
 	if prio, pok := parse_priority(args[3]); pok {
 		inv.priority = prio
@@ -150,6 +268,14 @@ main :: proc() {
 		fmt.println("bear", VERSION)
 		return
 	}
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.println("bear", VERSION, "- open-source Beast lighting baker replacement")
+		fmt.println("Usage:")
+		fmt.println("  UE3 host:  bear [--distributed] <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
+		fmt.println("  Beast CLI: bear -cfg <config.xml> [-job <dir>] [-files <files.xml>] [-out <dir>] [-priority <l|n|h>] [-dds|-tga] [-dist]")
+		fmt.println("  Demo:      bear --demo <output_dir>")
+		return
+	}
 	if len(args) == 2 && args[0] == "--demo" {
 		err := run_demo_bake(args[1])
 		os.exit(exit_code(err))
@@ -163,56 +289,75 @@ main :: proc() {
 
 	inv, ok := parse_invocation(args)
 	if !ok {
-		fmt.eprintln("bear: expected 6 arguments: [--distributed] <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
-		fmt.eprintln("      or: bear --demo <output_dir>")
+		fmt.eprintln("bear: expected 6 positional args or Beast CLI flags (-cfg, -job, -files, -out, -priority, -dds/-tga, -dist)")
+		fmt.eprintln("      run 'bear --help' for usage")
 		os.exit(exit_code(.Bad_Arguments))
+	}
+
+	if inv.distributed {
+		distributed = true
 	}
 
 	apply_process_priority(inv.priority)
 
-	fmt.eprintfln("bear %s: received job xml=%q exe=%q priority=%v use_dds=%v",
-		VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority, inv.use_dds)
+	job_dir := inv.job_dir
+	result_dir := inv.result_dir
+	explicit_files_xml := inv.explicit_files_xml
+	configs: [dynamic]string
 
-	job_dir := inv.resolved.dirs[0] if inv.resolved.dir_count >= 1 else ""
-	result_dir := ""
-	if inv.resolved.dir_count >= 2 {
-		// In host order dirs[1] is BEAST_ROOT\bin\; only treat dirs[1] as result_dir if it isn't a bin dir.
-		d1_base := strings.to_lower(filepath.base(strings.trim_right(inv.resolved.dirs[1], "\\/")), context.temp_allocator)
-		if d1_base != "bin" {
-			result_dir = inv.resolved.dirs[1]
+	if inv.used_flags {
+		fmt.eprintfln("bear %s: received CLI flags configs=%d job_dir=%q priority=%v use_dds=%v",
+			VERSION, len(inv.flag_configs), job_dir, inv.priority, inv.use_dds)
+		for c in inv.flag_configs {
+			if !os.exists(c) {
+				fmt.eprintfln("bear: config file not found: %s", c)
+				delete(configs)
+				os.exit(exit_code(.Missing_Input))
+			}
+			append(&configs, c)
+		}
+		if len(configs) == 0 && len(job_dir) == 0 && len(explicit_files_xml) > 0 {
+			job_dir = filepath.dir(explicit_files_xml)
+		}
+	} else {
+		fmt.eprintfln("bear %s: received job xml=%q exe=%q priority=%v use_dds=%v",
+			VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority, inv.use_dds)
+
+		job_dir = inv.resolved.dirs[0] if inv.resolved.dir_count >= 1 else ""
+		if inv.resolved.dir_count >= 2 {
+			// In host order dirs[1] is BEAST_ROOT\bin\; only treat dirs[1] as result_dir if it isn't a bin dir.
+			d1_base := strings.to_lower(filepath.base(strings.trim_right(inv.resolved.dirs[1], "\\/")), context.temp_allocator)
+			if d1_base != "bin" {
+				result_dir = inv.resolved.dirs[1]
+			}
+		}
+
+		xml_base := strings.to_lower(filepath.base(inv.resolved.config_xml), context.temp_allocator)
+		if len(inv.resolved.config_xml) > 0 && xml_base != "files.xml" {
+			if !os.exists(inv.resolved.config_xml) {
+				fmt.eprintfln("bear: config file not found: %s", inv.resolved.config_xml)
+				delete(configs)
+				os.exit(exit_code(.Missing_Input))
+			}
+			append(&configs, inv.resolved.config_xml)
+		} else if xml_base == "files.xml" {
+			explicit_files_xml = inv.resolved.config_xml
 		}
 	}
 
-	// Collect config files to execute: either a single explicit config-*.xml, or all
-	// config-*.xml files present in job_dir when invoked with files.xml (real host flow).
-	configs: [dynamic]string
-	explicit_files_xml := ""
-
-	xml_base := strings.to_lower(filepath.base(inv.resolved.config_xml), context.temp_allocator)
-	if len(inv.resolved.config_xml) > 0 && xml_base != "files.xml" {
-		if !os.exists(inv.resolved.config_xml) {
-			fmt.eprintfln("bear: config file not found: %s", inv.resolved.config_xml)
-			os.exit(exit_code(.Missing_Input))
+	if len(configs) == 0 && len(job_dir) > 0 {
+		known := [6]string{
+			"config-texture.xml",
+			"config-vertex.xml",
+			"config-shadowmaps.xml",
+			"config-shadowmapsvertex.xml",
+			"config-lightprobe.xml",
+			"config-render.xml",
 		}
-		append(&configs, inv.resolved.config_xml)
-	} else {
-		if xml_base == "files.xml" {
-			explicit_files_xml = inv.resolved.config_xml
-		}
-		if len(job_dir) > 0 {
-			known := [6]string{
-				"config-texture.xml",
-				"config-vertex.xml",
-				"config-shadowmaps.xml",
-				"config-shadowmapsvertex.xml",
-				"config-lightprobe.xml",
-				"config-render.xml",
-			}
-			for name in known {
-				cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
-				if os.exists(cand) {
-					append(&configs, cand)
-				}
+		for name in known {
+			cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
+			if os.exists(cand) {
+				append(&configs, cand)
 			}
 		}
 	}
@@ -233,9 +378,12 @@ main :: proc() {
 			setup    = "bear-dist",
 		}
 		beast.write_job_xml(job_dir, dist_rec)
-		launcher := fmt.tprintf("\"%s\" --distributed \"%s\" \"%s\" \"%s\" \"%s\" \"%s\" \"%s\"",
-			os.args[0], args[0], args[1], args[2], args[3], args[4], args[5])
-		beast.write_job_control_scripts(job_dir, launcher)
+		launcher_b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&launcher_b, "\"%s\" --distributed", os.args[0])
+		for a in args {
+			fmt.sbprintf(&launcher_b, " \"%s\"", a)
+		}
+		beast.write_job_control_scripts(job_dir, strings.to_string(launcher_b))
 	}
 
 	total_written := 0
@@ -280,6 +428,7 @@ main :: proc() {
 	}
 
 	fmt.printfln("bear %s: completed %d config(s), %d output(s) written", VERSION, len(configs), total_written)
+	invocation_destroy(&inv)
 	delete(configs)
 	os.exit(exit_code(.None))
 }
