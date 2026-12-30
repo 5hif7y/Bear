@@ -264,10 +264,36 @@ Bear_Fbx_Scene *bear_fbx_load_file(const char *path) {
 			bl->pos[0] = (float)wp.x; bl->pos[1] = (float)wp.y; bl->pos[2] = (float)wp.z;
 			bl->dir[0] = (float)wd.x; bl->dir[1] = (float)wd.y; bl->dir[2] = (float)wd.z;
 
+			if (bl->kind == BEAR_LIGHT_AREA) {
+				ufbx_vec3 wu = ufbx_transform_direction(&node->node_to_world, (ufbx_vec3){1, 0, 0});
+				ufbx_vec3 wv = ufbx_transform_direction(&node->node_to_world, (ufbx_vec3){0, 0, 1});
+				float aw = prop_real(&node->props, "areaLightWidth", prop_real(&l->props, "areaLightWidth", 0.0f));
+				float ah = prop_real(&node->props, "areaLightHeight", prop_real(&l->props, "areaLightHeight", 0.0f));
+				if (aw > 0.0f && ah > 0.0f) {
+					wu = norm3(wu);
+					wv = norm3(wv);
+					bl->area_u[0] = (float)wu.x * (0.5f * aw);
+					bl->area_u[1] = (float)wu.y * (0.5f * aw);
+					bl->area_u[2] = (float)wu.z * (0.5f * aw);
+					bl->area_v[0] = (float)wv.x * (0.5f * ah);
+					bl->area_v[1] = (float)wv.y * (0.5f * ah);
+					bl->area_v[2] = (float)wv.z * (0.5f * ah);
+				} else {
+					bl->area_u[0] = (float)wu.x * 0.5f;
+					bl->area_u[1] = (float)wu.y * 0.5f;
+					bl->area_u[2] = (float)wu.z * 0.5f;
+					bl->area_v[0] = (float)wv.x * 0.5f;
+					bl->area_v[1] = (float)wv.y * 0.5f;
+					bl->area_v[2] = (float)wv.z * 0.5f;
+				}
+			}
+
 			bl->color[0] = (float)l->color.x;
 			bl->color[1] = (float)l->color.y;
 			bl->color[2] = (float)l->color.z;
-			bl->intensity = (float)l->intensity;
+			// ufbx divides FBX Light Intensity by 100.0 (FBX percentage convention),
+			// whereas Beast/UE3 exports raw Brightness directly into FBX Intensity.
+			bl->intensity = (float)(l->intensity * 100.0);
 
 			bl->direct_scale = prop_real(&node->props, "directLightScale", prop_real(&l->props, "directLightScale", 1.0f));
 			bl->indirect_scale = prop_real(&node->props, "indirectLightScale", prop_real(&l->props, "indirectLightScale", 1.0f));

@@ -53,6 +53,8 @@ typedef struct Bear_Fbx_Light {
 	int32_t kind;
 	float pos[3];
 	float dir[3];
+	float area_u[3];
+	float area_v[3];
 	float color[3];
 	float intensity;
 	float direct_scale;

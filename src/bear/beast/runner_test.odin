@@ -1,5 +1,6 @@
 package beast
 
+import "../fbx"
 import "core:os"
 import "core:path/filepath"
 import "core:testing"
@@ -114,4 +115,51 @@ test_end_to_end_beast_job_runner :: proc(t: ^testing.T) {
 		p, _ := filepath.join({res_dir, name}, context.temp_allocator)
 		testing.expectf(t, os.exists(p), "missing expected output: %s", name)
 	}
+}
+
+@(test)
+test_fbx_light_raw_intensity_and_area_extents :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir, _ := filepath.join({tmp_root, "bear_fbx_area_test"}, context.temp_allocator)
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	area_fbx :: `; FBX 6.1.0 project file
+FBXHeaderExtension:  {
+    FBXHeaderVersion: 1003
+    FBXVersion: 6100
+}
+Objects:  {
+    Model: "Model::Area01", "Light" {
+        Version: 232
+        Properties60:  {
+            Property: "Lcl Translation", "Lcl Translation", "A+",0,0,100
+            Property: "LightType", "enum", "",3
+            Property: "Color", "ColorRGB", "A+",1,1,1
+            Property: "Intensity", "Number", "A+",8.0
+            Property: "isAreaLight", "bool", "U",1
+            Property: "areaLightWidth", "Number", "U",38.0
+            Property: "areaLightHeight", "Number", "U",20.0
+        }
+    }
+}
+Connections:  {
+    Connect: "OO", "Model::Area01", "Model::Scene"
+}
+`
+	p, _ := filepath.join({tmp_dir, "lights.fbx"}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file(p, transmute([]u8)string(area_fbx)) == nil, "write area lights.fbx")
+
+	ls: fbx.Loaded_Scene
+	defer fbx.loaded_scene_destroy(&ls)
+	emsg, ok := fbx.load_into_scene(p, &ls)
+	testing.expectf(t, ok, "load_into_scene failed: %s", emsg)
+	testing.expect_value(t, len(ls.lights), 1)
+	testing.expectf(t, abs(ls.lights[0].intensity - 8.0) < 1e-3, "expected raw FBX intensity 8.0, got %f", ls.lights[0].intensity)
+	testing.expect_value(t, ls.lights[0].kind, .Area)
+	// Half-extents should be 19.0 and 10.0
+	u_len := ls.lights[0].area_u.x * ls.lights[0].area_u.x + ls.lights[0].area_u.y * ls.lights[0].area_u.y + ls.lights[0].area_u.z * ls.lights[0].area_u.z
+	v_len := ls.lights[0].area_v.x * ls.lights[0].area_v.x + ls.lights[0].area_v.y * ls.lights[0].area_v.y + ls.lights[0].area_v.z * ls.lights[0].area_v.z
+	testing.expectf(t, abs(u_len - 361.0) < 1e-2, "expected |area_u|^2 = 361, got %f", u_len)
+	testing.expectf(t, abs(v_len - 100.0) < 1e-2, "expected |area_v|^2 = 100, got %f", v_len)
 }

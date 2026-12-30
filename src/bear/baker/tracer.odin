@@ -184,7 +184,9 @@ eval_direct_rnm :: proc(
 				cos_l := linalg.dot(l_norm, -wi)
 				if cos_l <= 0.0 do continue
 				area := 4.0 * linalg.length(linalg.cross(light.area_u, light.area_v))
-				radiance *= (cos_l * area) / max(dist * dist, 1e-4)
+				// Regularised solid-angle approximation avoids 1/d^2 singularities at contact
+				// while converging to (cos_l * area) / d^2 in the far field.
+				radiance *= (cos_l * area) / max(dist * dist + area * (1.0 / math.PI), 1e-4)
 			}
 
 			ndotl := linalg.dot(wi, n_vec)
@@ -261,7 +263,7 @@ eval_direct_bounce :: proc(
 			cos_l := linalg.dot(linalg.normalize0(light.direction), -wi)
 			if cos_l <= 0.0 do continue
 			area := 4.0 * linalg.length(linalg.cross(light.area_u, light.area_v))
-			radiance *= (cos_l * area) / max(dist * dist, 1e-4)
+			radiance *= (cos_l * area) / max(dist * dist + area * (1.0 / math.PI), 1e-4)
 		}
 
 		ndotl := linalg.dot(wi, n_vec)

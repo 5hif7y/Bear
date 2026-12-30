@@ -255,11 +255,14 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 		if !os.exists(full) {
 			return Job_Run_Result{error_msg = fmt.tprintf("scene file not found: %s", full), ok = false}
 		}
+		fmt.eprintfln("bear: loading FBX %s...", full)
 		emsg, ok := fbx.load_into_scene(full, &ls)
 		if !ok {
 			return Job_Run_Result{error_msg = fmt.tprintf("failed loading %s: %s", full, emsg), ok = false}
 		}
 	}
+	fmt.eprintfln("bear: loaded %d components, %d lights, %d atlases (enable_gi=%v, gi_samples=%d)",
+		len(ls.components), len(ls.lights), len(atlases), pc.bake.enable_gi, pc.bake.gi_samples)
 
 	// Enrich materials from PNGs if a materials/ folder exists
 	mat_dir, _ := filepath.join({base_dir, "materials"}, context.temp_allocator)
@@ -273,7 +276,9 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	}
 
 	apply_texture_splits(ls.components[:], splits[:])
-	assign_default_atlas_regions(ls.components[:], &atlases)
+	if len(splits) == 0 {
+		assign_default_atlas_regions(ls.components[:], &atlases)
+	}
 
 	env := pc.env
 	if env.kind == .None && ls.environment.kind != .None {
@@ -351,7 +356,9 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 		return Job_Run_Result{atlases_written = written, ok = true}
 	}
 
+	fmt.eprintfln("bear: baking %d atlases...", len(scene.atlases))
 	baked := baker.backend_bake_atlases(backend, &scene, &pc.bake)
+	fmt.eprintfln("bear: bake complete, writing outputs...")
 	defer {
 		for &a in baked do baker.atlas_output_destroy(&a)
 		delete(baked)

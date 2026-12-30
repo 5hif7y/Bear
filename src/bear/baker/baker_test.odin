@@ -351,3 +351,73 @@ test_dxt1_block_roundtrip :: proc(t: ^testing.T) {
 	testing.expectf(t, max_err <= 32, "DXT1 gradient max channel error too large: %d", max_err)
 	testing.expectf(t, sum_err / 48 <= 16, "DXT1 gradient avg channel error too large: %d", sum_err / 48)
 }
+
+@(test)
+test_bvh_subdivides_nested_room_scene :: proc(t: ^testing.T) {
+	// Outer enclosing room + 200 small interior triangles must subdivide cleanly
+	// without stalling on a giant leaf node.
+	verts: [dynamic]Vertex
+	indices: [dynamic]u32
+	defer delete(verts)
+	defer delete(indices)
+
+	// Large outer quad
+	append(&verts,
+		Vertex{position = {-500, -500, 0}, normal = {0, 0, 1}},
+		Vertex{position = { 500, -500, 0}, normal = {0, 0, 1}},
+		Vertex{position = { 500,  500, 0}, normal = {0, 0, 1}},
+		Vertex{position = {-500,  500, 0}, normal = {0, 0, 1}},
+	)
+	append(&indices, 0, 1, 2, 0, 2, 3)
+
+	// 200 small interior triangles scattered inside [-100, 100]
+	for i in 0 ..< 200 {
+		fx := f32((i % 20) * 10 - 100)
+		fy := f32((i / 20) * 20 - 100)
+		base := u32(len(verts))
+		append(&verts,
+			Vertex{position = {fx, fy, 10}, normal = {0, 0, 1}},
+			Vertex{position = {fx + 4, fy, 10}, normal = {0, 0, 1}},
+			Vertex{position = {fx, fy + 4, 10}, normal = {0, 0, 1}},
+		)
+		append(&indices, base, base + 1, base + 2)
+	}
+
+	comps := [1]Mesh_Component{{name = "room", vertices = verts[:], indices = indices[:]}}
+	scene := Scene{components = comps[:]}
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	max_leaf := u32(0)
+	for node in bvh.nodes {
+		if node.tri_count > max_leaf do max_leaf = node.tri_count
+	}
+	testing.expectf(t, len(bvh.nodes) > 20, "expected subdivided BVH, got %d nodes", len(bvh.nodes))
+	testing.expectf(t, max_leaf <= 16, "BVH stalled with giant leaf of %d tris", max_leaf)
+}
+
+@(test)
+test_area_light_near_field_bounded :: proc(t: ^testing.T) {
+	// An area light very close to a surface must remain bounded (no 1/d^2 firefly)
+	lights := [1]Light{{
+		guid           = "area",
+		kind           = .Area,
+		position       = {0, 0, 0.5},
+		direction      = {0, 0, -1},
+		area_u         = {1, 0, 0},
+		area_v         = {0, 1, 0},
+		color          = {1, 1, 1},
+		intensity      = 2.0,
+		shadow_samples = 16,
+	}}
+	scene := Scene{lights = lights[:]}
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg := default_bake_config()
+	cfg.enable_gi = false
+	rng := rng_seed(42)
+	s := bake_point_rnm(&scene, &bvh, {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, -1, {}, &cfg, &rng)
+	flat := (s.dir[0].x + s.dir[1].x + s.dir[2].x) / 3.0
+	testing.expectf(t, flat > 0.1 && flat < 10.0, "near-field area light out of physical bounds: %f", flat)
+}

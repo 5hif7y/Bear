@@ -177,7 +177,7 @@ bvh_subdivide :: proc(bvh: ^BVH, node_idx: u32) {
 	}
 
 	parent_cost := f32(count) * aabb_surface_area(node.bounds)
-	best_cost := parent_cost
+	best_cost := parent_cost if count <= 16 else math.INF_F32
 	best_axis := -1
 	best_split_pos := f32(0.0)
 
@@ -226,7 +226,16 @@ bvh_subdivide :: proc(bvh: ^BVH, node_idx: u32) {
 		}
 	}
 
-	if best_axis < 0 do return
+	if best_axis < 0 {
+		if count <= 8 do return
+		// Fallback: midpoint split along longest centroid-bounds axis
+		ext := c_bounds.max_p - c_bounds.min_p
+		best_axis = 0
+		if ext.y > ext.x do best_axis = 1
+		if ext.z > ext[best_axis] do best_axis = 2
+		if ext[best_axis] < 1e-6 do return
+		best_split_pos = 0.5 * (c_bounds.min_p[best_axis] + c_bounds.max_p[best_axis])
+	}
 
 	// Partition tri_indices in place
 	i := first
@@ -242,7 +251,12 @@ bvh_subdivide :: proc(bvh: ^BVH, node_idx: u32) {
 	}
 
 	left_count := i - first
-	if left_count == 0 || left_count == count do return
+	if left_count == 0 || left_count == count {
+		if count <= 8 do return
+		// Guarantee balanced progress when centroids coincide
+		left_count = count / 2
+		i = first + left_count
+	}
 
 	left_idx := u32(len(bvh.nodes))
 	right_idx := left_idx + 1
@@ -331,7 +345,7 @@ bvh_intersect_closest :: proc(
 	if len(bvh.nodes) == 0 do return {}, false
 
 	closest_t := t_max
-	stack: [64]u32
+	stack: [128]u32
 	sp := 0
 	stack[sp] = 0
 	sp += 1
@@ -377,16 +391,16 @@ bvh_intersect_closest :: proc(
 			if lh && rh {
 				// Push farther child first so nearer is popped first.
 				if lt < rt {
-					stack[sp] = right_idx; sp += 1
-					stack[sp] = left_idx; sp += 1
+					if sp < len(stack) { stack[sp] = right_idx; sp += 1 }
+					if sp < len(stack) { stack[sp] = left_idx; sp += 1 }
 				} else {
-					stack[sp] = left_idx; sp += 1
-					stack[sp] = right_idx; sp += 1
+					if sp < len(stack) { stack[sp] = left_idx; sp += 1 }
+					if sp < len(stack) { stack[sp] = right_idx; sp += 1 }
 				}
 			} else if lh {
-				stack[sp] = left_idx; sp += 1
+				if sp < len(stack) { stack[sp] = left_idx; sp += 1 }
 			} else if rh {
-				stack[sp] = right_idx; sp += 1
+				if sp < len(stack) { stack[sp] = right_idx; sp += 1 }
 			}
 		}
 	}
@@ -403,7 +417,7 @@ bvh_intersect_any :: proc(
 ) -> bool {
 	if len(bvh.nodes) == 0 do return false
 
-	stack: [64]u32
+	stack: [128]u32
 	sp := 0
 	stack[sp] = 0
 	sp += 1
@@ -425,8 +439,14 @@ bvh_intersect_any :: proc(
 		} else {
 			left_idx := node.left_first
 			right_idx := left_idx + 1
-			stack[sp] = right_idx; sp += 1
-			stack[sp] = left_idx; sp += 1
+			lh, _ := intersect_aabb(ray, bvh.nodes[left_idx].bounds, t_min, t_max)
+			rh, _ := intersect_aabb(ray, bvh.nodes[right_idx].bounds, t_min, t_max)
+			if rh && sp < len(stack) {
+				stack[sp] = right_idx; sp += 1
+			}
+			if lh && sp < len(stack) {
+				stack[sp] = left_idx; sp += 1
+			}
 		}
 	}
 
