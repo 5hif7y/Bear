@@ -55,13 +55,30 @@ sample_disk :: proc(u1, u2: f32) -> Vec2 {
 	return {r * math.cos(phi), r * math.sin(phi)}
 }
 
-// Evaluates environment sky radiance in a world direction.
+// Evaluates environment sky or equirectangular IBL radiance in a world direction.
 eval_environment :: proc(env: Environment, dir: Vec3) -> Vec3 {
-	if env.kind == .None do return {0, 0, 0}
-	if dir.z >= 0.0 {
-		return env.sky_color * env.gi_intensity
+	switch env.kind {
+	case .None:
+		return {0, 0, 0}
+	case .Sky_Light:
+		if dir.z >= 0.0 {
+			return env.sky_color * env.gi_intensity
+		}
+		return env.lower_color * env.gi_intensity
+	case .IBL:
+		if len(env.ibl_map.pixels) > 0 {
+			d := linalg.normalize0(dir)
+			phi := math.atan2(d.y, d.x) + env.ibl_turn_dome_rad
+			u := 0.5 + phi * (1.0 / (2.0 * math.PI))
+			v := math.acos(clamp(d.z, -1.0, 1.0)) * (1.0 / math.PI)
+			return sample_texture_bilinear(env.ibl_map, {u, v}) * env.gi_intensity
+		}
+		if dir.z >= 0.0 {
+			return env.sky_color * env.gi_intensity
+		}
+		return env.lower_color * env.gi_intensity
 	}
-	return env.lower_color * env.gi_intensity
+	return {0, 0, 0}
 }
 
 // Distance attenuation supporting UE3's smooth radial falloff (`unrealAttenuation`).
@@ -309,8 +326,9 @@ trace_indirect_radiance :: proc(
 			mat = scene.materials[hit.material_idx]
 		}
 
-		// Emissive contribution
-		radiance += throughput * mat.emissive * mat.emissive_gi_scale
+		// Emissive contribution (per-texel emissive map if available, else scalar fallback)
+		emis := sample_texture_bilinear(mat.emissive_map, hit.tex_uv) if len(mat.emissive_map.pixels) > 0 else mat.emissive
+		radiance += throughput * emis * mat.emissive_gi_scale
 
 		// Orient normal toward incoming ray
 		n := hit.normal
@@ -319,7 +337,8 @@ trace_indirect_radiance :: proc(
 		}
 
 		// Direct lighting at hit point (next-event estimation)
-		albedo := mat.diffuse * mat.diffuse_gi_boost
+		diff := sample_texture_bilinear(mat.diffuse_map, hit.tex_uv) if len(mat.diffuse_map.pixels) > 0 else mat.diffuse
+		albedo := diff * mat.diffuse_gi_boost
 		direct := eval_direct_bounce(scene, bvh, hit.position, n, hit.component_idx, cfg, rng)
 		radiance += throughput * albedo * direct
 
@@ -515,15 +534,20 @@ bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Out
 		defer delete(jobs)
 		reserve(&jobs, rw * rh)
 
+		sx := comp.uv_scale.x if comp.uv_scale.x != 0.0 else 1.0
+		sy := comp.uv_scale.y if comp.uv_scale.y != 0.0 else 1.0
+		bx := comp.uv_bias.x
+		by := comp.uv_bias.y
+
 		for ti in 0 ..< tri_n {
 			v0 := comp.vertices[comp.indices[ti * 3 + 0]]
 			v1 := comp.vertices[comp.indices[ti * 3 + 1]]
 			v2 := comp.vertices[comp.indices[ti * 3 + 2]]
 
-			// Map LightmapUV [0..1] into local region pixel space [0..rw) x [0..rh)
-			uv0 := Vec2{v0.lightmap_uv.x * f32(rw), v0.lightmap_uv.y * f32(rh)}
-			uv1 := Vec2{v1.lightmap_uv.x * f32(rw), v1.lightmap_uv.y * f32(rh)}
-			uv2 := Vec2{v2.lightmap_uv.x * f32(rw), v2.lightmap_uv.y * f32(rh)}
+			// Map LightmapUV (with optional UVScale/UVBias) into local region pixel space [0..rw) x [0..rh)
+			uv0 := Vec2{(v0.lightmap_uv.x * sx + bx) * f32(rw), (v0.lightmap_uv.y * sy + by) * f32(rh)}
+			uv1 := Vec2{(v1.lightmap_uv.x * sx + bx) * f32(rw), (v1.lightmap_uv.y * sy + by) * f32(rh)}
+			uv2 := Vec2{(v2.lightmap_uv.x * sx + bx) * f32(rw), (v2.lightmap_uv.y * sy + by) * f32(rh)}
 
 			min_x := clamp(int(math.floor(min(uv0.x, min(uv1.x, uv2.x)))), 0, rw - 1)
 			max_x := clamp(int(math.ceil(max(uv0.x, max(uv1.x, uv2.x)))), 0, rw - 1)

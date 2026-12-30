@@ -5,6 +5,7 @@ package beast
 
 import "../baker"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
@@ -110,10 +111,12 @@ Parsed_Config :: struct {
 	bake:            baker.Bake_Config,
 	env:             baker.Environment,
 	diffuse_boost:   f32,
+	ibl_image_file:  string,
 	xincludes:       [dynamic]string,
 }
 
 parsed_config_destroy :: proc(pc: ^Parsed_Config) {
+	delete(pc.ibl_image_file)
 	for s in pc.xincludes do delete(s)
 	delete(pc.xincludes)
 }
@@ -189,8 +192,19 @@ parse_config_xml :: proc(xml_text: string, allocator := context.allocator) -> Pa
 		if strings.equal_fold(v, "SkyLight") {
 			pc.env.kind = .Sky_Light
 			pc.env.gi_intensity = 1.0
+		} else if strings.equal_fold(v, "IBL") {
+			pc.env.kind = .IBL
+			pc.env.gi_intensity = 1.0
 		} else {
 			pc.env.kind = .None
+		}
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "iblImageFile"); ok && len(v) > 0 {
+		pc.ibl_image_file = strings.clone(v, allocator)
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "iblTurnDome"); ok {
+		if deg, dok := strconv.parse_f32(v); dok {
+			pc.env.ibl_turn_dome_rad = deg * (math.PI / 180.0)
 		}
 	}
 	if v, ok := extract_xml_tag_first(xml_text, "giEnvironmentIntensity"); ok {

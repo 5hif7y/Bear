@@ -12,14 +12,16 @@ import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
-// Loads a PNG file and returns its average linear RGB colour (converting sRGB -> linear).
-load_png_average_linear :: proc(path: string) -> (col: baker.Vec3, ok: bool) {
+// Loads a PNG file as a linear RGB Linear_Texture (converting sRGB -> linear) and also
+// computes its average linear colour.
+load_png_linear_texture :: proc(path: string, allocator := context.allocator) -> (tex: baker.Linear_Texture, avg: baker.Vec3, ok: bool) {
 	img, err := png.load_from_file(path)
-	if err != nil || img == nil do return {}, false
+	if err != nil || img == nil do return {}, {}, false
 	defer image.destroy(img)
 
-	if img.width <= 0 || img.height <= 0 || img.channels < 1 do return {}, false
+	if img.width <= 0 || img.height <= 0 || img.channels < 1 do return {}, {}, false
 	n_px := img.width * img.height
+	pixels := make([]baker.Vec3, n_px, allocator)
 	sum: baker.Vec3
 	bytes := img.pixels[:]
 	ch := img.channels
@@ -30,13 +32,25 @@ load_png_average_linear :: proc(path: string) -> (col: baker.Vec3, ok: bool) {
 		r := bytes[off]
 		g := bytes[off + 1] if ch >= 2 else r
 		b := bytes[off + 2] if ch >= 3 else r
-		sum += baker.srgb_u8_to_linear({r, g, b})
+		lin := baker.srgb_u8_to_linear({r, g, b})
+		pixels[i] = lin
+		sum += lin
 	}
-	return sum * (1.0 / f32(n_px)), true
+	tex = baker.Linear_Texture{width = img.width, height = img.height, pixels = pixels}
+	return tex, sum * (1.0 / f32(n_px)), true
 }
 
-// Enriches a scene's materials from `<materials_dir>/<name>_{diffuse,emissive,transparency}.png`.
-// Falls back to `___ilrBoringGray___` if a material has no PNG of its own.
+// Loads a PNG file and returns its average linear RGB colour (converting sRGB -> linear).
+load_png_average_linear :: proc(path: string) -> (col: baker.Vec3, ok: bool) {
+	tex, avg, ok_t := load_png_linear_texture(path)
+	if !ok_t do return {}, false
+	delete(tex.pixels)
+	return avg, true
+}
+
+// Enriches a scene's materials from `<materials_dir>/<name>_{diffuse,emissive,transparency}.png`,
+// populating both per-texel Linear_Texture maps (for TextureUV lookup) and scalar fallbacks.
+// Call `free_enriched_materials(materials)` when the scene is no longer needed.
 enrich_materials_from_dir :: proc(materials_dir: string, materials: []baker.Material) {
 	if !os.exists(materials_dir) do return
 
@@ -45,20 +59,35 @@ enrich_materials_from_dir :: proc(materials_dir: string, materials: []baker.Mate
 
 	for &m in materials {
 		diff_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_diffuse.png", m.name)}, context.temp_allocator)
-		if c, ok := load_png_average_linear(diff_path); ok {
-			m.diffuse = c
+		if tex, avg, ok := load_png_linear_texture(diff_path); ok {
+			m.diffuse = avg
+			m.diffuse_map = tex
 		} else if has_fallback {
 			m.diffuse = fallback_diff
 		}
 
 		emis_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_emissive.png", m.name)}, context.temp_allocator)
-		if c, ok := load_png_average_linear(emis_path); ok {
-			m.emissive = c
+		if tex, avg, ok := load_png_linear_texture(emis_path); ok {
+			m.emissive = avg
+			m.emissive_map = tex
 		}
 
 		trans_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_transparency.png", m.name)}, context.temp_allocator)
 		if c, ok := load_png_average_linear(trans_path); ok {
 			m.opacity = clamp((c.x + c.y + c.z) * (1.0 / 3.0), 0.0, 1.0)
+		}
+	}
+}
+
+free_enriched_materials :: proc(materials: []baker.Material) {
+	for &m in materials {
+		if len(m.diffuse_map.pixels) > 0 {
+			delete(m.diffuse_map.pixels)
+			m.diffuse_map = {}
+		}
+		if len(m.emissive_map.pixels) > 0 {
+			delete(m.emissive_map.pixels)
+			m.emissive_map = {}
 		}
 	}
 }

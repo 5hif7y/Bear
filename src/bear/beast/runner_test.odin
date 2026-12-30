@@ -1,5 +1,6 @@
 package beast
 
+import "../baker"
 import "../fbx"
 import "core:os"
 import "core:path/filepath"
@@ -171,4 +172,119 @@ Connections:  {
 	v_len := ls.lights[0].area_v.x * ls.lights[0].area_v.x + ls.lights[0].area_v.y * ls.lights[0].area_v.y + ls.lights[0].area_v.z * ls.lights[0].area_v.z
 	testing.expectf(t, abs(u_len - 361.0) < 1e-2, "expected |area_u|^2 = 361, got %f", u_len)
 	testing.expectf(t, abs(v_len - 100.0) < 1e-2, "expected |area_v|^2 = 100, got %f", v_len)
+}
+
+@(test)
+test_shadowmaps_texture_and_vertex_dispatch :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir, _ := filepath.join({tmp_root, "bear_shadowmap_dispatch_test"}, context.temp_allocator)
+	res_dir, _ := filepath.join({tmp_dir, "result"}, context.temp_allocator)
+	os.make_directory_all(res_dir)
+	defer os.remove_all(tmp_dir)
+
+	write_f :: proc(dir, name, content: string) -> bool {
+		p, _ := filepath.join({dir, name}, context.temp_allocator)
+		return os.write_entire_file(p, transmute([]u8)content) == nil
+	}
+
+	testing.expect(t, write_f(tmp_dir, "uedit.fbx", SAMPLE_UEDIT_FBX), "write uedit.fbx")
+	testing.expect(t, write_f(tmp_dir, "lights.fbx", SAMPLE_LIGHTS_FBX), "write lights.fbx")
+	testing.expect(t, write_f(tmp_dir, "files.xml", `<inputspecification version="1"><filelist><file>lights.fbx</file><file>uedit.fbx</file></filelist></inputspecification>`), "write files.xml")
+
+	sm_tex_xml :: `<ILConfig>
+  <GISettings><enableGI>false</enableGI></GISettings>
+  <TextureBakeSettings>
+    <RenderComponents>
+      <lightPass>
+        <LightPassEntry>
+          <lights><element>00000000-0000-0000-0000-000000000001</element></lights>
+          <bakeType>ShadowMap</bakeType>
+          <affectedTargets><element>FloorQuad</element></affectedTargets>
+        </LightPassEntry>
+      </lightPass>
+    </RenderComponents>
+  </TextureBakeSettings>
+</ILConfig>`
+
+	sm_vtx_xml :: `<ILConfig>
+  <GISettings><enableGI>false</enableGI></GISettings>
+  <VertexBakeSettings>
+    <VertexBakeComponents>
+      <lightPass>
+        <LightPassEntry>
+          <lights><element>00000000-0000-0000-0000-000000000001</element></lights>
+          <bakeType>ShadowMap</bakeType>
+          <affectedTargets><element>FloorQuad</element></affectedTargets>
+        </LightPassEntry>
+      </lightPass>
+    </VertexBakeComponents>
+  </VertexBakeSettings>
+</ILConfig>`
+
+	testing.expect(t, write_f(tmp_dir, "config-shadowmaps.xml", sm_tex_xml), "write config-shadowmaps.xml")
+	testing.expect(t, write_f(tmp_dir, "config-shadowmapsvertex.xml", sm_vtx_xml), "write config-shadowmapsvertex.xml")
+
+	cfg_tex, _ := filepath.join({tmp_dir, "config-shadowmaps.xml"}, context.temp_allocator)
+	r1 := run_job(cfg_tex, tmp_dir, res_dir, true)
+	testing.expectf(t, r1.ok, "texture shadowmap run_job failed: %s", r1.error_msg)
+	testing.expect_value(t, r1.atlases_written, 1)
+	tga_out, _ := filepath.join({res_dir, "out_FloorQuad_LightPass 0.tga"}, context.temp_allocator)
+	testing.expect(t, os.exists(tga_out), "missing texture shadowmap TGA")
+
+	cfg_vtx, _ := filepath.join({tmp_dir, "config-shadowmapsvertex.xml"}, context.temp_allocator)
+	r2 := run_job(cfg_vtx, tmp_dir, res_dir, true)
+	testing.expectf(t, r2.ok, "vertex shadowmap run_job failed: %s", r2.error_msg)
+	testing.expect_value(t, r2.atlases_written, 1)
+	pc_out, _ := filepath.join({res_dir, "out_FloorQuad_LightPass.pc"}, context.temp_allocator)
+	testing.expect(t, os.exists(pc_out), "missing vertex shadowmap .pc")
+
+	raw_pc, perr := os.read_entire_file(pc_out, context.temp_allocator)
+	testing.expect(t, perr == nil, "read vertex shadowmap .pc")
+	parsed, pok := read_point_cloud_bin(raw_pc)
+	defer parsed_point_cloud_destroy(&parsed)
+	testing.expect(t, pok, "parse vertex shadowmap .pc")
+	testing.expect_value(t, parsed.floats_per_point, u32(1))
+	testing.expect_value(t, len(parsed.records), 6)
+	testing.expect(t, parsed.records[0].floats[0] > 0.9, "unoccluded vertex should have visibility ~1.0")
+}
+
+@(test)
+test_surface_transfer_uv_and_ibl_sampling :: proc(t: ^testing.T) {
+	xml := `<SurfaceTransferSettings><targets>
+  <SurfaceTransferTexture>
+    <targetSurfaces>
+      <SurfaceTransferTarget>
+        <sourceSurfaces><element>FloorQuad</element></sourceSurfaces>
+        <UVBias><x>0.25</x><y>0.5</y></UVBias>
+        <UVScale><x>0.5</x><y>0.25</y></UVScale>
+      </SurfaceTransferTarget>
+    </targetSurfaces>
+  </SurfaceTransferTexture>
+</targets></SurfaceTransferSettings>`
+
+	uvs: [dynamic]Surface_Target_UV
+	defer {
+		for u in uvs do delete(u.target_name)
+		delete(uvs)
+	}
+	parse_surface_transfer_targets(xml, &uvs)
+	testing.expect_value(t, len(uvs), 1)
+	testing.expect_value(t, uvs[0].target_name, "FloorQuad")
+	testing.expect(t, abs(uvs[0].uv_bias.x - 0.25) < 1e-6, "UVBias.x")
+	testing.expect(t, abs(uvs[0].uv_scale.y - 0.25) < 1e-6, "UVScale.y")
+
+	// Verify IBL equirectangular sampling with a 2x2 synthetic Linear_Texture
+	px := [4]baker.Vec3{
+		{1, 0, 0}, {0, 1, 0},
+		{0, 0, 1}, {1, 1, 0},
+	}
+	env := baker.Environment{
+		kind         = .IBL,
+		gi_intensity = 2.0,
+		ibl_map      = baker.Linear_Texture{width = 2, height = 2, pixels = px[:]},
+	}
+	top := baker.eval_environment(env, {0, 0, 1})
+	bot := baker.eval_environment(env, {0, 0, -1})
+	testing.expect(t, top.x + top.y + top.z > 0.5, "IBL zenith should be lit")
+	testing.expect(t, bot.x + bot.y + bot.z > 0.5, "IBL nadir should be lit")
 }

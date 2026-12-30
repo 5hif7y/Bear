@@ -3,6 +3,7 @@
 // to any specific host file format.
 package baker
 
+import "core:math"
 import "core:math/linalg"
 
 Render_Flag :: enum u32 {
@@ -19,10 +20,48 @@ Render_Flag :: enum u32 {
 
 Render_Flags :: bit_set[Render_Flag; u32]
 
+// Linear RGB 2D texture (row-major top-down) used for per-texel material maps and IBL domes.
+Linear_Texture :: struct {
+	width:  int,
+	height: int,
+	pixels: []Vec3,
+}
+
+// Bilinearly samples a Linear_Texture with wrap-around UV coordinates.
+sample_texture_bilinear :: proc(tex: Linear_Texture, uv: Vec2) -> Vec3 {
+	if tex.width <= 0 || tex.height <= 0 || len(tex.pixels) < tex.width * tex.height {
+		return {0, 0, 0}
+	}
+	u := uv.x - math.floor(uv.x)
+	v := uv.y - math.floor(uv.y)
+	fx := u * f32(tex.width) - 0.5
+	fy := v * f32(tex.height) - 0.5
+	x0 := int(math.floor(fx))
+	y0 := int(math.floor(fy))
+	tx := fx - f32(x0)
+	ty := fy - f32(y0)
+
+	ix0 := ((x0 % tex.width) + tex.width) % tex.width
+	iy0 := ((y0 % tex.height) + tex.height) % tex.height
+	ix1 := (ix0 + 1) % tex.width
+	iy1 := (iy0 + 1) % tex.height
+
+	c00 := tex.pixels[iy0 * tex.width + ix0]
+	c10 := tex.pixels[iy0 * tex.width + ix1]
+	c01 := tex.pixels[iy1 * tex.width + ix0]
+	c11 := tex.pixels[iy1 * tex.width + ix1]
+
+	top := c00 * (1.0 - tx) + c10 * tx
+	bot := c01 * (1.0 - tx) + c11 * tx
+	return top * (1.0 - ty) + bot * ty
+}
+
 Material :: struct {
 	name:              string,
-	diffuse:           Vec3, // linear RGB albedo [0..1]
-	emissive:          Vec3, // linear RGB radiance
+	diffuse:           Vec3, // linear RGB albedo [0..1] (fallback when diffuse_map is empty)
+	emissive:          Vec3, // linear RGB radiance (fallback when emissive_map is empty)
+	diffuse_map:       Linear_Texture,
+	emissive_map:      Linear_Texture,
 	opacity:           f32,  // [0..1], default 1
 	diffuse_gi_boost:  f32,  // default 1
 	emissive_gi_scale: f32,  // default 1
@@ -65,6 +104,8 @@ Mesh_Component :: struct {
 	material_index: int,
 	flags:          Render_Flags,
 	atlas_region:   Atlas_Region,
+	uv_bias:        Vec2, // optional SurfaceTransferTarget UVBias
+	uv_scale:       Vec2, // optional SurfaceTransferTarget UVScale ({0,0} treated as {1,1})
 	bake_vertex:    bool,
 }
 
@@ -103,14 +144,17 @@ Light :: struct {
 Environment_Kind :: enum {
 	None,
 	Sky_Light,
+	IBL,
 }
 
 Environment :: struct {
-	kind:           Environment_Kind,
-	sky_color:      Vec3,
-	lower_color:    Vec3,
-	gi_intensity:   f32,
-	direct_visible: bool,
+	kind:              Environment_Kind,
+	sky_color:         Vec3,
+	lower_color:       Vec3,
+	gi_intensity:      f32,
+	direct_visible:    bool,
+	ibl_map:           Linear_Texture,
+	ibl_turn_dome_rad: f32,
 }
 
 Atlas_Desc :: struct {

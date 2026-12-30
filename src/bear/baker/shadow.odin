@@ -204,15 +204,19 @@ bake_shadow_map_texture :: proc(
 
 	receive_shadows := !(.Disable_Receive_Shadows in comp.flags)
 	tri_n := len(comp.indices) / 3
+	sx := comp.uv_scale.x if comp.uv_scale.x != 0.0 else 1.0
+	sy := comp.uv_scale.y if comp.uv_scale.y != 0.0 else 1.0
+	bx := comp.uv_bias.x
+	by := comp.uv_bias.y
 
 	for ti in 0 ..< tri_n {
 		v0 := comp.vertices[comp.indices[ti * 3 + 0]]
 		v1 := comp.vertices[comp.indices[ti * 3 + 1]]
 		v2 := comp.vertices[comp.indices[ti * 3 + 2]]
 
-		uv0 := Vec2{v0.lightmap_uv.x * f32(width), v0.lightmap_uv.y * f32(height)}
-		uv1 := Vec2{v1.lightmap_uv.x * f32(width), v1.lightmap_uv.y * f32(height)}
-		uv2 := Vec2{v2.lightmap_uv.x * f32(width), v2.lightmap_uv.y * f32(height)}
+		uv0 := Vec2{(v0.lightmap_uv.x * sx + bx) * f32(width), (v0.lightmap_uv.y * sy + by) * f32(height)}
+		uv1 := Vec2{(v1.lightmap_uv.x * sx + bx) * f32(width), (v1.lightmap_uv.y * sy + by) * f32(height)}
+		uv2 := Vec2{(v2.lightmap_uv.x * sx + bx) * f32(width), (v2.lightmap_uv.y * sy + by) * f32(height)}
 
 		min_x := clamp(int(math.floor(min(uv0.x, min(uv1.x, uv2.x)))), 0, width - 1)
 		max_x := clamp(int(math.ceil(max(uv0.x, max(uv1.x, uv2.x)))), 0, width - 1)

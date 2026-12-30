@@ -24,6 +24,147 @@ Texture_Split :: struct {
 	x1, y1:      int,
 }
 
+Surface_Target_UV :: struct {
+	target_name: string,
+	uv_bias:     baker.Vec2,
+	uv_scale:    baker.Vec2,
+}
+
+Light_Pass_Entry :: struct {
+	light_guids: [dynamic]string,
+	targets:     [dynamic]string,
+	bake_type:   string,
+}
+
+light_pass_entries_destroy :: proc(entries: ^[dynamic]Light_Pass_Entry) {
+	for &e in entries {
+		for s in e.light_guids do delete(s)
+		delete(e.light_guids)
+		for s in e.targets do delete(s)
+		delete(e.targets)
+		delete(e.bake_type)
+	}
+	delete(entries^)
+}
+
+@(private = "file")
+parse_vec2_xml :: proc(block: string) -> (v: baker.Vec2, ok: bool) {
+	has_any := false
+	if sx, xok := extract_xml_tag_first(block, "x"); xok {
+		if fx, fok := strconv.parse_f32(sx); fok {
+			v.x = fx
+			has_any = true
+		}
+	}
+	if sy, yok := extract_xml_tag_first(block, "y"); yok {
+		if fy, fok := strconv.parse_f32(sy); fok {
+			v.y = fy
+			has_any = true
+		}
+	}
+	return v, has_any
+}
+
+// Parses `<SurfaceTransferTarget>` blocks for per-target `UVBias` and `UVScale`.
+parse_surface_transfer_targets :: proc(xml_text: string, out: ^[dynamic]Surface_Target_UV) {
+	rest := xml_text
+	for {
+		idx := strings.index(rest, "<SurfaceTransferTarget")
+		if idx < 0 do break
+		after := rest[idx + len("<SurfaceTransferTarget"):]
+		end := strings.index(after, "</SurfaceTransferTarget>")
+		if end < 0 do break
+		block := after[:end]
+		rest = after[end + len("</SurfaceTransferTarget>"):]
+
+		name := ""
+		if src_block, ok := extract_xml_tag_first(block, "sourceSurfaces"); ok {
+			if el, eok := extract_xml_tag_first(src_block, "element"); eok && len(el) > 0 {
+				name = el
+			}
+		}
+		if len(name) == 0 {
+			if tgt, ok := extract_xml_tag_first(block, "target"); ok && len(tgt) > 0 {
+				name = tgt
+			}
+		}
+		if len(name) == 0 do continue
+
+		rec := Surface_Target_UV{
+			target_name = strings.clone(name),
+			uv_scale    = {1, 1},
+		}
+		if bb, ok := extract_xml_tag_first(block, "UVBias"); ok {
+			if v, vok := parse_vec2_xml(bb); vok do rec.uv_bias = v
+		}
+		if sb, ok := extract_xml_tag_first(block, "UVScale"); ok {
+			if v, vok := parse_vec2_xml(sb); vok do rec.uv_scale = v
+		}
+		append(out, rec)
+	}
+}
+
+@(private = "file")
+apply_surface_target_uvs :: proc(comps: []baker.Mesh_Component, uvs: []Surface_Target_UV) {
+	for u in uvs {
+		for &c in comps {
+			if c.name == u.target_name || strings.contains(c.name, u.target_name) {
+				c.uv_bias = u.uv_bias
+				c.uv_scale = u.uv_scale
+				break
+			}
+		}
+	}
+}
+
+// Parses `<LightPassEntry>` blocks used by `config-shadowmaps.xml` and `config-shadowmapsvertex.xml`.
+parse_light_pass_entries :: proc(xml_text: string) -> [dynamic]Light_Pass_Entry {
+	entries: [dynamic]Light_Pass_Entry
+	rest := xml_text
+	for {
+		idx := strings.index(rest, "<LightPassEntry")
+		if idx < 0 do break
+		after := rest[idx + len("<LightPassEntry"):]
+		end := strings.index(after, "</LightPassEntry>")
+		if end < 0 do break
+		block := after[:end]
+		rest = after[end + len("</LightPassEntry>"):]
+
+		e: Light_Pass_Entry
+		if lb, ok := extract_xml_tag_first(block, "lights"); ok {
+			e.light_guids = extract_xml_tags(lb, "element")
+		}
+		if tb, ok := extract_xml_tag_first(block, "affectedTargets"); ok {
+			e.targets = extract_xml_tags(tb, "element")
+		}
+		if bt, ok := extract_xml_tag_first(block, "bakeType"); ok {
+			e.bake_type = strings.clone(bt)
+		}
+		append(&entries, e)
+	}
+	return entries
+}
+
+@(private = "file")
+find_light_index_by_guid :: proc(lights: []baker.Light, guid: string) -> int {
+	for l, i in lights {
+		if l.guid == guid || strings.contains(l.guid, guid) || strings.contains(guid, l.guid) {
+			return i
+		}
+	}
+	return -1
+}
+
+@(private = "file")
+find_component_index_by_name :: proc(comps: []baker.Mesh_Component, target: string) -> int {
+	for c, i in comps {
+		if c.name == target || strings.contains(c.name, target) || strings.contains(target, c.name) {
+			return i
+		}
+	}
+	return -1
+}
+
 parse_texture_targets :: proc(
 	xml_text: string,
 	atlases: ^[dynamic]baker.Atlas_Desc,
@@ -193,16 +334,20 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	pc := parse_config_xml(string(cfg_bytes))
 	defer parsed_config_destroy(&pc)
 
-	// Parse atlases and explicit splits from config + XIncludes
+	// Parse atlases, explicit splits, and SurfaceTransferTarget UVBias/UVScale from config + XIncludes
 	atlases: [dynamic]baker.Atlas_Desc
 	splits: [dynamic]Texture_Split
+	target_uvs: [dynamic]Surface_Target_UV
 	defer {
 		for a in atlases do delete(a.name)
 		delete(atlases)
 		for sp in splits do delete(sp.target_id)
 		delete(splits)
+		for u in target_uvs do delete(u.target_name)
+		delete(target_uvs)
 	}
 	parse_texture_targets(string(cfg_bytes), &atlases, &splits)
+	parse_surface_transfer_targets(string(cfg_bytes), &target_uvs)
 	for inc in pc.xincludes {
 		inc_path, _ := filepath.join({cfg_dir, inc}, context.temp_allocator)
 		if !os.exists(inc_path) {
@@ -210,6 +355,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 		}
 		if inc_bytes, ierr := os.read_entire_file(inc_path, context.allocator); ierr == nil {
 			parse_texture_targets(string(inc_bytes), &atlases, &splits)
+			parse_surface_transfer_targets(string(inc_bytes), &target_uvs)
 			delete(inc_bytes)
 		}
 	}
@@ -269,6 +415,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	// Enrich materials from PNGs if a materials/ folder exists
 	mat_dir, _ := filepath.join({base_dir, "materials"}, context.temp_allocator)
 	enrich_materials_from_dir(mat_dir, ls.materials[:])
+	defer free_enriched_materials(ls.materials[:])
 
 	// Apply diffuseBoost from GISettings
 	if pc.diffuse_boost != 1.0 {
@@ -278,6 +425,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	}
 
 	apply_texture_splits(ls.components[:], splits[:])
+	apply_surface_target_uvs(ls.components[:], target_uvs[:])
 	if len(splits) == 0 {
 		assign_default_atlas_regions(ls.components[:], &atlases)
 	}
@@ -285,6 +433,33 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	env := pc.env
 	if env.kind == .None && ls.environment.kind != .None {
 		env = ls.environment
+	}
+
+	// Load IBL dome image (.hdr or .png) when EnvironmentSettings specifies IBL
+	ibl_pixels: []baker.Vec3
+	defer delete(ibl_pixels)
+	if env.kind == .IBL && len(pc.ibl_image_file) > 0 {
+		ibl_path := pc.ibl_image_file
+		if !filepath.is_abs(ibl_path) {
+			ibl_path, _ = filepath.join({base_dir, pc.ibl_image_file}, context.temp_allocator)
+			if !os.exists(ibl_path) {
+				ibl_path, _ = filepath.join({cfg_dir, pc.ibl_image_file}, context.temp_allocator)
+			}
+		}
+		if os.exists(ibl_path) {
+			lower_ibl := strings.to_lower(ibl_path, context.temp_allocator)
+			if strings.has_suffix(lower_ibl, ".hdr") {
+				if hdr, hok := load_radiance_hdr(ibl_path); hok {
+					ibl_pixels = hdr.pixels
+					env.ibl_map = baker.Linear_Texture{width = hdr.width, height = hdr.height, pixels = hdr.pixels}
+				}
+			} else if strings.has_suffix(lower_ibl, ".png") {
+				if tex, _, pok := load_png_linear_texture(ibl_path); pok {
+					ibl_pixels = tex.pixels
+					env.ibl_map = tex
+				}
+			}
+		}
 	}
 
 	scene := baker.Scene{
@@ -335,6 +510,73 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 			}
 			delete(probes)
 			dough_cloud_destroy(&dc)
+		}
+		return Job_Run_Result{atlases_written = written, ok = true}
+	}
+
+	// Vertex shadow map job (`config-shadowmapsvertex.xml`)
+	if strings.contains(cfg_lower, "shadowmapsvertex") ||
+	   (strings.contains(cfg_lower, "shadow") && strings.contains(cfg_lower, "vertex")) {
+		entries := parse_light_pass_entries(string(cfg_bytes))
+		defer light_pass_entries_destroy(&entries)
+
+		bvh := baker.bvh_build(&scene)
+		defer baker.bvh_destroy(&bvh)
+
+		written := 0
+		for e in entries {
+			for lg in e.light_guids {
+				li := find_light_index_by_guid(scene.lights, lg)
+				if li < 0 do continue
+				for tgt in e.targets {
+					ci := find_component_index_by_name(scene.components, tgt)
+					if ci < 0 do continue
+					factors := baker.bake_shadow_map_vertices(&scene, &bvh, ci, li, &pc.bake)
+					pc_name := fmt.tprintf("out_%s_LightPass.pc", tgt)
+					pc_path, _ := filepath.join({out_dir, pc_name}, context.temp_allocator)
+					if write_vertex_shadow_pc(pc_path, scene.components[ci].vertices, factors) {
+						written += 1
+					}
+					delete(factors)
+				}
+			}
+		}
+		return Job_Run_Result{atlases_written = written, ok = true}
+	}
+
+	// Texture shadow map job (`config-shadowmaps.xml`)
+	if strings.contains(cfg_lower, "shadowmap") || strings.contains(string(cfg_bytes), "<bakeType>ShadowMap</bakeType>") {
+		entries := parse_light_pass_entries(string(cfg_bytes))
+		defer light_pass_entries_destroy(&entries)
+
+		bvh := baker.bvh_build(&scene)
+		defer baker.bvh_destroy(&bvh)
+
+		written := 0
+		for e in entries {
+			for lg in e.light_guids {
+				li := find_light_index_by_guid(scene.lights, lg)
+				if li < 0 do continue
+				for tgt in e.targets {
+					ci := find_component_index_by_name(scene.components, tgt)
+					if ci < 0 do continue
+					w := 64
+					h := 64
+					r := scene.components[ci].atlas_region
+					if r.x1 > r.x0 && r.y1 > r.y0 {
+						w = r.x1 - r.x0
+						h = r.y1 - r.y0
+					} else if len(scene.atlases) > 0 {
+						w = scene.atlases[0].width
+						h = scene.atlases[0].height
+					}
+					sm := baker.bake_shadow_map_texture(&scene, &bvh, ci, li, w, h, tgt, &pc.bake)
+					if baker.write_shadow_map_tga(out_dir, &sm) {
+						written += 1
+					}
+					baker.shadow_map_output_destroy(&sm)
+				}
+			}
 		}
 		return Job_Run_Result{atlases_written = written, ok = true}
 	}
