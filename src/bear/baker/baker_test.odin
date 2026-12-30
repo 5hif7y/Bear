@@ -421,3 +421,69 @@ test_area_light_near_field_bounded :: proc(t: ^testing.T) {
 	flat := (s.dir[0].x + s.dir[1].x + s.dir[2].x) / 3.0
 	testing.expectf(t, flat > 0.1 && flat < 10.0, "near-field area light out of physical bounds: %f", flat)
 }
+
+@(test)
+test_normal_map_perturbs_lighting :: proc(t: ^testing.T) {
+	// Tilted tangent-space normal map (+X tilted normal = (0.85, 0.5, 0.85)) vs flat (0.5, 0.5, 1.0)
+	flat_px := [1]Vec3{{0.5, 0.5, 1.0}}
+	tilt_px := [1]Vec3{{0.9, 0.5, 0.7}}
+	m_flat := default_material("flat", {0.8, 0.8, 0.8})
+	m_flat.normal_map = Linear_Texture{width = 1, height = 1, pixels = flat_px[:]}
+	m_tilt := default_material("tilt", {0.8, 0.8, 0.8})
+	m_tilt.normal_map = Linear_Texture{width = 1, height = 1, pixels = tilt_px[:]}
+
+	nf, _, _ := apply_normal_map({0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {0.5, 0.5}, &m_flat)
+	nt, _, _ := apply_normal_map({0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {0.5, 0.5}, &m_tilt)
+	testing.expectf(t, abs(nf.x) < 1e-4 && nf.z > 0.99, "flat normal map should stay +Z, got %v", nf)
+	testing.expectf(t, nt.x > 0.5 && nt.z > 0.2, "tilted normal map should lean toward +X, got %v", nt)
+}
+
+@(test)
+test_ambient_occlusion_darkens_occluded_surface :: proc(t: ^testing.T) {
+	// Occluding ceiling directly above origin should sharply reduce AO visibility
+	verts := [4]Vertex{
+		{position = {-5, -5, 0.5}, normal = {0, 0, -1}},
+		{position = { 5, -5, 0.5}, normal = {0, 0, -1}},
+		{position = { 5,  5, 0.5}, normal = {0, 0, -1}},
+		{position = {-5,  5, 0.5}, normal = {0, 0, -1}},
+	}
+	indices := [6]u32{0, 1, 2, 0, 2, 3}
+	mats := [1]Material{default_material("wall", {0.5, 0.5, 0.5})}
+	comps := [1]Mesh_Component{{name = "ceiling", vertices = verts[:], indices = indices[:], material_index = 0}}
+	scene := Scene{materials = mats[:], components = comps[:]}
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg := default_bake_config()
+	cfg.ao_enabled = true
+	cfg.ao_samples = 64
+	cfg.ao_distance = 2.0
+	rng := rng_seed(99)
+	ao_occluded := eval_ambient_occlusion(&bvh, {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, -1, &cfg, &rng)
+	ao_open := eval_ambient_occlusion(&bvh, {0, 0, 2.0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, -1, &cfg, &rng)
+	testing.expectf(t, ao_occluded < 0.2, "expected heavily occluded AO < 0.2, got %f", ao_occluded)
+	testing.expectf(t, ao_open > 0.99, "expected unoccluded AO ~ 1.0, got %f", ao_open)
+}
+
+@(test)
+test_surface_transfer_projects_high_poly_normal :: proc(t: ^testing.T) {
+	// High-poly source quad slightly above Z=0 with a tilted normal
+	src_n := Vec3{0.6, 0.0, 0.8}
+	src_verts := [4]Vertex{
+		{position = {-2, -2, 0.25}, normal = src_n},
+		{position = { 2, -2, 0.25}, normal = src_n},
+		{position = { 2,  2, 0.25}, normal = src_n},
+		{position = {-2,  2, 0.25}, normal = src_n},
+	}
+	src_idx := [6]u32{0, 1, 2, 0, 2, 3}
+	mats := [1]Material{default_material("m", {0.7, 0.7, 0.7})}
+	comps := [1]Mesh_Component{{name = "HighPoly", vertices = src_verts[:], indices = src_idx[:], material_index = 0}}
+	scene := Scene{materials = mats[:], components = comps[:]}
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	tp, tn, ok := project_surface_transfer(&bvh, {0, 0, 0}, {0, 0, 1}, 0, 1.0, 1e-3)
+	testing.expect(t, ok, "surface transfer projection should hit high-poly source")
+	testing.expectf(t, abs(tp.z - 0.25) < 1e-3, "projected Z should be 0.25, got %f", tp.z)
+	testing.expectf(t, abs(tn.x - 0.6) < 1e-3 && abs(tn.z - 0.8) < 1e-3, "projected normal should match source, got %v", tn)
+}

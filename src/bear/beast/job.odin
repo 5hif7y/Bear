@@ -199,6 +199,20 @@ parse_config_xml :: proc(xml_text: string, allocator := context.allocator) -> Pa
 	if v, ok := extract_xml_tag_first(xml_text, "secondarySaturation"); ok {
 		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.secondary_saturation = f
 	}
+	if v, ok := extract_xml_tag_first(xml_text, "aoEnabled"); ok {
+		pc.bake.ao_enabled = parse_bool_xml(v, pc.bake.ao_enabled)
+	} else if strings.contains(xml_text, "AmbientOcclusion") {
+		pc.bake.ao_enabled = true
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "aoRays"); ok {
+		if n, nok := strconv.parse_int(v); nok && n > 0 do pc.bake.ao_samples = n
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "aoMaxDistance"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.ao_distance = f
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "aoContrast"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f > 0 do pc.bake.ao_contrast = f
+	}
 
 	if v, ok := extract_xml_tag_first(xml_text, "giEnvironment"); ok {
 		if strings.equal_fold(v, "SkyLight") {
@@ -235,6 +249,39 @@ parse_config_xml :: proc(xml_text: string, allocator := context.allocator) -> Pa
 	}
 
 	return pc
+}
+
+// Optional scalar overrides parsed from a custom `shlighting.lua` script.
+Lua_SH_Overrides :: struct {
+	intensity: f32, // default 1.0
+	samples:   int, // 0 = use config default
+}
+
+parse_shlighting_lua :: proc(lua_text: string) -> Lua_SH_Overrides {
+	out := Lua_SH_Overrides{intensity = 1.0}
+	lines := strings.split_lines(lua_text, context.temp_allocator)
+	for raw_line in lines {
+		line := raw_line
+		if ci := strings.index(line, "--"); ci >= 0 {
+			line = line[:ci]
+		}
+		line = strings.trim_space(line)
+		if len(line) == 0 do continue
+		eq := strings.index_byte(line, '=')
+		if eq < 0 do continue
+		key := strings.trim_space(line[:eq])
+		key = strings.trim_prefix(key, "local ")
+		key = strings.trim_space(key)
+		val := strings.trim_space(line[eq + 1:])
+		val = strings.trim_right(val, ";")
+		switch key {
+		case "shIntensity", "intensity":
+			if f, ok := strconv.parse_f32(val); ok && f >= 0 do out.intensity = f
+		case "shSamples", "samples":
+			if n, ok := strconv.parse_int(val); ok && n > 0 do out.samples = n
+		}
+	}
+	return out
 }
 
 // Writes `out_<mapping>_tpRnm.xml` containing per-component and atlas-wide normalisation scales

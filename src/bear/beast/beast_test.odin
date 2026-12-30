@@ -262,3 +262,29 @@ test_write_rnm_scales_xml_host_schema :: proc(t: ^testing.T) {
 	testing.expect_value(t, c0_vals[0], "1.000000")
 	testing.expect_value(t, c0_vals[11], "1.400000")
 }
+
+@(test)
+test_parse_ao_config_and_shlighting_lua :: proc(t: ^testing.T) {
+	cfg_xml := `<ILConfig>
+  <GISettings>
+    <aoEnabled>true</aoEnabled>
+    <aoRays>32</aoRays>
+    <aoMaxDistance>250.0</aoMaxDistance>
+    <aoContrast>1.5</aoContrast>
+  </GISettings>
+</ILConfig>`
+	pc := parse_config_xml(cfg_xml)
+	defer parsed_config_destroy(&pc)
+	testing.expect_value(t, pc.bake.ao_enabled, true)
+	testing.expect_value(t, pc.bake.ao_samples, 32)
+	testing.expect(t, abs(pc.bake.ao_distance - 250.0) < 1e-4, "aoMaxDistance")
+	testing.expect(t, abs(pc.bake.ao_contrast - 1.5) < 1e-4, "aoContrast")
+
+	lua := `-- custom shlighting.lua
+local shIntensity = 1.75
+shSamples = 128 -- override
+`
+	ov := parse_shlighting_lua(lua)
+	testing.expect(t, abs(ov.intensity - 1.75) < 1e-5, "shIntensity")
+	testing.expect_value(t, ov.samples, 128)
+}

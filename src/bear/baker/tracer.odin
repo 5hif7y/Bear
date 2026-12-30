@@ -396,7 +396,69 @@ trace_indirect_radiance :: proc(
 	return radiance
 }
 
-// Evaluates full RNM lighting (direct + optional indirect GI) at a surface point.
+// Evaluates hemisphere Ambient Occlusion visibility factor in [0..1].
+eval_ambient_occlusion :: proc(
+	bvh: ^BVH,
+	pos, t_vec, b_vec, n_vec: Vec3,
+	comp_idx: int,
+	cfg: ^Bake_Config,
+	rng: ^RNG,
+) -> f32 {
+	n_samples := cfg.ao_samples if cfg.ao_samples > 0 else 16
+	max_t := cfg.ao_distance if cfg.ao_distance > 0.0 else math.INF_F32
+	origin := pos + n_vec * cfg.ray_bias
+	unoccluded := 0
+	for _ in 0 ..< n_samples {
+		w_tan := sample_hemisphere_cosine(rng_f32(rng), rng_f32(rng))
+		w_world := linalg.normalize0(t_vec * w_tan.x + b_vec * w_tan.y + n_vec * w_tan.z)
+		ray := make_ray(origin, w_world)
+		if !bvh_intersect_any(bvh, ray, cfg.ray_bias, max_t, .GI_Bounce, comp_idx) {
+			unoccluded += 1
+		}
+	}
+	vis := f32(unoccluded) / f32(n_samples)
+	contrast := cfg.ao_contrast if cfg.ao_contrast > 0.0 else 1.0
+	if contrast != 1.0 {
+		vis = math.pow(clamp(vis, 0.0, 1.0), contrast)
+	}
+	return vis
+}
+
+// Projects a low-poly target surface point onto a high-poly source component along +/- normal
+// (Beast SurfaceTransferSettings). Returns hit position & normal if found within max_dist.
+project_surface_transfer :: proc(
+	bvh: ^BVH,
+	pos, nrm: Vec3,
+	source_comp: int,
+	max_dist, bias: f32,
+) -> (out_pos, out_nrm: Vec3, ok: bool) {
+	limit := max_dist if max_dist > 0.0 else 10.0
+	best_t := limit + 1.0
+	found := false
+
+	dirs := [2]Vec3{nrm, -nrm}
+	for d in dirs {
+		// Offset slightly backwards so coplanar source triangles are still captured.
+		start := pos - d * (bias * 2.0)
+		ray := make_ray(start, d)
+		hit, hit_ok := bvh_intersect_closest(bvh, ray, 0.0, limit + bias * 2.0, .GI_Bounce, -1)
+		if hit_ok && hit.component_idx == source_comp {
+			dist := abs(hit.t - bias * 2.0)
+			if dist <= limit && dist < best_t {
+				best_t = dist
+				out_pos = hit.position
+				out_nrm = hit.normal
+				if linalg.dot(out_nrm, nrm) < 0.0 {
+					out_nrm = -out_nrm
+				}
+				found = true
+			}
+		}
+	}
+	return out_pos, out_nrm, found
+}
+
+// Evaluates full RNM lighting (direct + optional indirect GI + optional AO) at a surface point.
 bake_point_rnm :: proc(
 	scene: ^Scene,
 	bvh: ^BVH,
@@ -417,13 +479,20 @@ bake_point_rnm :: proc(
 		origin := pos + n_vec * cfg.ray_bias
 		// Integral of L(w) * max(0, dot(w, b_i)) dw with pdf = 1/(2*pi), normalised by 1/pi => factor = 2 / N
 		weight := 2.0 / f32(cfg.gi_samples)
+		ao_scale: f32 = 1.0
+		if cfg.ao_enabled {
+			ao_scale = eval_ambient_occlusion(bvh, pos, t_vec, b_vec, n_vec, comp_idx, cfg, rng)
+		}
 		for _ in 0 ..< cfg.gi_samples {
 			w_tan := sample_hemisphere_uniform(rng_f32(rng), rng_f32(rng))
 			w_world := linalg.normalize0(t_vec * w_tan.x + b_vec * w_tan.y + n_vec * w_tan.z)
 			ray := make_ray(origin, w_world)
 			L := trace_indirect_radiance(scene, bvh, ray, comp_idx, cfg, rng)
-			rnm_accumulate(&sample, w_tan, L * weight)
+			rnm_accumulate(&sample, w_tan, L * (weight * ao_scale))
 		}
+	} else if cfg.ao_enabled {
+		ao := eval_ambient_occlusion(bvh, pos, t_vec, b_vec, n_vec, comp_idx, cfg, rng)
+		for k in 0 ..< 3 do sample.dir[k] *= ao
 	}
 
 	// Finalise: compute observed 4th "simple" coefficient = (L0 + L1 + L2) / sqrt(3)
@@ -610,8 +679,26 @@ bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Out
 					nrm := linalg.normalize0(v0.normal * w0 + v1.normal * w1 + v2.normal * w2)
 					tan := linalg.normalize0(v0.tangent * w0 + v1.tangent * w1 + v2.tangent * w2)
 					bit := linalg.normalize0(v0.bitangent * w0 + v1.bitangent * w1 + v2.bitangent * w2)
+					tuv := v0.texture_uv * w0 + v1.texture_uv * w1 + v2.texture_uv * w2
 					if linalg.length2(tan) < 1e-6 || linalg.length2(bit) < 1e-6 {
 						tan, bit = orthonormal_basis(nrm)
+					}
+
+					// Optional high-poly -> low-poly Surface Transfer projection
+					if comp.has_transfer_source && comp.transfer_source >= 0 && comp.transfer_source < len(scene.components) {
+						if tp, tn, tok := project_surface_transfer(bvh, pos, nrm, comp.transfer_source, comp.transfer_max_dist, cfg.ray_bias); tok {
+							pos = tp
+							nrm = tn
+							tan, bit = orthonormal_basis(nrm)
+						}
+					}
+
+					// Optional tangent-space normal map perturbation
+					if comp.material_index >= 0 && comp.material_index < len(scene.materials) {
+						mat := &scene.materials[comp.material_index]
+						if len(mat.normal_map.pixels) > 0 {
+							nrm, tan, bit = apply_normal_map(nrm, tan, bit, tuv, mat)
+						}
 					}
 
 					region_valid[idx] = true

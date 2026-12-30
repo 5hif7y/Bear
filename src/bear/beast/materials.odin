@@ -40,6 +40,29 @@ load_png_linear_texture :: proc(path: string, allocator := context.allocator) ->
 	return tex, sum * (1.0 / f32(n_px)), true
 }
 
+// Loads a PNG file as a raw linear [0..1] RGB texture without sRGB gamma conversion (for normal maps).
+load_png_raw_texture :: proc(path: string, allocator := context.allocator) -> (tex: baker.Linear_Texture, ok: bool) {
+	img, err := png.load_from_file(path)
+	if err != nil || img == nil do return {}, false
+	defer image.destroy(img)
+
+	if img.width <= 0 || img.height <= 0 || img.channels < 1 do return {}, false
+	n_px := img.width * img.height
+	pixels := make([]baker.Vec3, n_px, allocator)
+	bytes := img.pixels[:]
+	ch := img.channels
+
+	for i in 0 ..< n_px {
+		off := i * ch
+		if off + ch > len(bytes) do break
+		r := f32(bytes[off]) * (1.0 / 255.0)
+		g := (f32(bytes[off + 1]) * (1.0 / 255.0)) if ch >= 2 else r
+		b := (f32(bytes[off + 2]) * (1.0 / 255.0)) if ch >= 3 else 1.0
+		pixels[i] = {r, g, b}
+	}
+	return baker.Linear_Texture{width = img.width, height = img.height, pixels = pixels}, true
+}
+
 // Loads a PNG file and returns its average linear RGB colour (converting sRGB -> linear).
 load_png_average_linear :: proc(path: string) -> (col: baker.Vec3, ok: bool) {
 	tex, avg, ok_t := load_png_linear_texture(path)
@@ -76,6 +99,13 @@ enrich_materials_from_dir :: proc(materials_dir: string, materials: []baker.Mate
 			}
 		}
 
+		if len(m.normal_map.pixels) == 0 {
+			norm_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_normal.png", m.name)}, context.temp_allocator)
+			if tex, ok := load_png_raw_texture(norm_path); ok {
+				m.normal_map = tex
+			}
+		}
+
 		trans_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_transparency.png", m.name)}, context.temp_allocator)
 		if c, ok := load_png_average_linear(trans_path); ok {
 			m.opacity = clamp((c.x + c.y + c.z) * (1.0 / 3.0), 0.0, 1.0)
@@ -92,6 +122,10 @@ free_enriched_materials :: proc(materials: []baker.Material) {
 		if len(m.emissive_map.pixels) > 0 {
 			delete(m.emissive_map.pixels)
 			m.emissive_map = {}
+		}
+		if len(m.normal_map.pixels) > 0 {
+			delete(m.normal_map.pixels)
+			m.normal_map = {}
 		}
 	}
 }
