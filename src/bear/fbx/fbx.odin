@@ -5,11 +5,20 @@ import "../baker"
 import "core:c"
 import "core:strings"
 
-foreign import bear_ufbx {
-	"../../../third_party/ufbx/bear_ufbx.lib",
-	"system:libcmt.lib",
-	"system:libucrt.lib",
-	"system:libvcruntime.lib",
+when ODIN_ARCH == .i386 {
+	foreign import bear_ufbx {
+		"../../../third_party/ufbx/bear_ufbx_x86.lib",
+		"system:libcmt.lib",
+		"system:libucrt.lib",
+		"system:libvcruntime.lib",
+	}
+} else {
+	foreign import bear_ufbx {
+		"../../../third_party/ufbx/bear_ufbx.lib",
+		"system:libcmt.lib",
+		"system:libucrt.lib",
+		"system:libvcruntime.lib",
+	}
 }
 
 C_Vertex :: struct {
