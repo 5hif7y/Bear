@@ -326,3 +326,28 @@ test_backend_interface_dispatch :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(atlases), 1)
 }
+
+@(test)
+test_dxt1_block_roundtrip :: proc(t: ^testing.T) {
+	// Smooth warm gradient typical of an RNM lightmap chart
+	block: [16][3]u8
+	for i in 0 ..< 16 {
+		v := u8(40 + i * 12)
+		block[i] = {v, u8(min(255, int(v) - 10)), u8(max(0, int(v) - 30))}
+	}
+	enc := encode_dxt1_block(block)
+	dec := decode_dxt1_block(enc)
+
+	max_err := 0
+	sum_err := 0
+	for i in 0 ..< 16 {
+		dr := abs(int(block[i].x) - int(dec[i].x))
+		dg := abs(int(block[i].y) - int(dec[i].y))
+		db := abs(int(block[i].z) - int(dec[i].z))
+		max_err = max(max_err, max(dr, max(dg, db)))
+		sum_err += dr + dg + db
+	}
+	// A 180-unit ramp quantised to 4 DXT1 levels has a theoretical midpoint error of ~30.
+	testing.expectf(t, max_err <= 32, "DXT1 gradient max channel error too large: %d", max_err)
+	testing.expectf(t, sum_err / 48 <= 16, "DXT1 gradient avg channel error too large: %d", sum_err / 48)
+}

@@ -11,6 +11,7 @@ import "core:path/filepath"
 Output_Format :: enum {
 	TGA,
 	DDS,
+	DDS_DXT1,
 }
 
 // Writes an uncompressed 24-bit BGR TGA image with top-left origin.
@@ -135,6 +136,8 @@ write_atlas_outputs :: proc(
 			ok = write_tga_rgb8(full_path, atlas.width, atlas.height, atlas.pixels[k])
 		case .DDS:
 			ok = write_dds_rgba8(full_path, atlas.width, atlas.height, atlas.pixels[k])
+		case .DDS_DXT1:
+			ok = write_dds_dxt1(full_path, atlas.width, atlas.height, atlas.pixels[k])
 		}
 		if !ok do return false
 

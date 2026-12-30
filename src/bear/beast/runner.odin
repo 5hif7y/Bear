@@ -291,8 +291,8 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	}
 
 	for &a in baked {
-		if !baker.write_atlas_outputs(out_dir, &a, .DDS, false) {
-			return Job_Run_Result{error_msg = fmt.tprintf("failed writing DDS for %q", a.name), ok = false}
+		if !baker.write_atlas_outputs(out_dir, &a, .DDS_DXT1, false) {
+			return Job_Run_Result{error_msg = fmt.tprintf("failed writing DXT1 DDS for %q", a.name), ok = false}
 		}
 		if !baker.write_atlas_outputs(out_dir, &a, .TGA, false) {
 			return Job_Run_Result{error_msg = fmt.tprintf("failed writing TGA for %q", a.name), ok = false}
