@@ -221,8 +221,8 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 		environment = env,
 	}
 
-	bvh := baker.bvh_build(&scene)
-	defer baker.bvh_destroy(&bvh)
+	backend := baker.create_cpu_backend()
+	defer baker.backend_destroy(&backend)
 
 	cfg_lower := strings.to_lower(filepath.base(config_xml_path), context.temp_allocator)
 
@@ -249,7 +249,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 
 			positions := make([]baker.Vec3, len(dc.points))
 			for pt, pi in dc.points do positions[pi] = pt.position
-			probes := baker.bake_probe_grid(&scene, &bvh, positions, &pc.bake)
+			probes := baker.backend_bake_probes(backend, &scene, positions, &pc.bake)
 			delete(positions)
 
 			out_pc := outputs[idx] if idx < len(outputs) else fmt.tprintf("probe_%d_result.pc", idx)
@@ -268,7 +268,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 	// Vertex lightmap job (`config-vertex.xml` or `<VertexTransfer>`)
 	if strings.contains(cfg_lower, "vertex") && !strings.contains(cfg_lower, "shadow") {
 		for &c in scene.components do c.bake_vertex = true
-		vouts := baker.bake_vertices(&scene, &bvh, &pc.bake)
+		vouts := baker.backend_bake_vertices(backend, &scene, &pc.bake)
 		defer {
 			for &vo in vouts do baker.vertex_bake_output_destroy(&vo)
 			delete(vouts)
@@ -284,7 +284,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string) ->
 		return Job_Run_Result{atlases_written = written, ok = true}
 	}
 
-	baked := baker.bake_atlases(&scene, &bvh, &pc.bake)
+	baked := baker.backend_bake_atlases(backend, &scene, &pc.bake)
 	defer {
 		for &a in baked do baker.atlas_output_destroy(&a)
 		delete(baked)

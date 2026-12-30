@@ -73,15 +73,15 @@ run_demo_bake :: proc(out_dir: string) -> Error {
 	scene := baker.make_cornell_box_scene(64)
 	defer baker.destroy_cornell_box_scene(&scene)
 
-	bvh := baker.bvh_build(&scene)
-	defer baker.bvh_destroy(&bvh)
+	backend := baker.create_cpu_backend()
+	defer baker.backend_destroy(&backend)
 
 	cfg := baker.default_bake_config()
 	cfg.gi_samples = 64
 	cfg.max_bounces = 3
 	cfg.shadow_samples = 4
 
-	atlases := baker.bake_atlases(&scene, &bvh, &cfg)
+	atlases := baker.backend_bake_atlases(backend, &scene, &cfg)
 	defer {
 		for &a in atlases do baker.atlas_output_destroy(&a)
 		delete(atlases)

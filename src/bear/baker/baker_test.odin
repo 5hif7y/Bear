@@ -304,3 +304,25 @@ test_multithreaded_matches_singlethreaded :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_backend_interface_dispatch :: proc(t: ^testing.T) {
+	scene := make_cornell_box_scene(8)
+	defer destroy_cornell_box_scene(&scene)
+
+	backend := create_cpu_backend()
+	defer backend_destroy(&backend)
+
+	testing.expect_value(t, backend_kind(backend), .CPU)
+	testing.expect_value(t, backend_name(backend), "CPU-SAH-PathTracer")
+
+	cfg := default_bake_config()
+	cfg.gi_samples = 8
+	cfg.max_bounces = 1
+	atlases := backend_bake_atlases(backend, &scene, &cfg)
+	defer {
+		for &a in atlases do atlas_output_destroy(&a)
+		delete(atlases)
+	}
+	testing.expect_value(t, len(atlases), 1)
+}
