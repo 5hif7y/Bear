@@ -1,0 +1,77 @@
+package beast
+
+import "core:testing"
+
+@(test)
+test_resolve_raw_args_any_order :: proc(t: ^testing.T) {
+	raw1 := [4]string{"C:\\jobs\\temp", "C:\\jobs\\temp\\result", "thebeast-64.exe", "C:\\jobs\\temp\\config-texture.xml"}
+	r1 := resolve_raw_args(raw1)
+	testing.expect_value(t, r1.renderer_exe, "thebeast-64.exe")
+	testing.expect_value(t, r1.config_xml, "C:\\jobs\\temp\\config-texture.xml")
+	testing.expect_value(t, r1.dir_count, 2)
+
+	// Permuted order (open question #3 resilience)
+	raw2 := [4]string{"config-vertex.xml", "thebeast.exe", "C:\\jobs\\data", "C:\\jobs\\result"}
+	r2 := resolve_raw_args(raw2)
+	testing.expect_value(t, r2.renderer_exe, "thebeast.exe")
+	testing.expect_value(t, r2.config_xml, "config-vertex.xml")
+	testing.expect_value(t, r2.dir_count, 2)
+}
+
+@(test)
+test_parse_files_xml :: proc(t: ^testing.T) {
+	sample := `<inputspecification version="1">
+  <filelist>
+    <file>lights.fbx</file>
+    <file>uedit.fbx</file>
+  </filelist>
+</inputspecification>`
+
+	files := parse_files_xml(sample)
+	defer {
+		for f in files do delete(f)
+		delete(files)
+	}
+
+	testing.expect_value(t, len(files), 2)
+	testing.expect_value(t, files[0], "lights.fbx")
+	testing.expect_value(t, files[1], "uedit.fbx")
+}
+
+@(test)
+test_parse_config_xml_and_xinclude :: proc(t: ^testing.T) {
+	sample := `<ILConfig xmlns:xi="http://www.w3.org/2001/XInclude">
+  <GISettings>
+    <enableGI>true</enableGI>
+    <fgRays>128</fgRays>
+    <fgDepth>4</fgDepth>
+    <diffuseBoost>1.25</diffuseBoost>
+  </GISettings>
+  <EnvironmentSettings>
+    <giEnvironment>SkyLight</giEnvironment>
+    <giEnvironmentIntensity>0.75</giEnvironmentIntensity>
+    <skyLightColor><r>0.4</r><g>0.6</g><b>1.0</b><a>1.0</a></skyLightColor>
+  </EnvironmentSettings>
+  <RenderSettings>
+    <bias>0.005</bias>
+    <maxShadowRays>8</maxShadowRays>
+  </RenderSettings>
+  <SurfaceTransfer>
+    <xi:include href="texture_alltextures.xml"/>
+  </SurfaceTransfer>
+</ILConfig>`
+
+	pc := parse_config_xml(sample)
+	defer parsed_config_destroy(&pc)
+
+	testing.expect_value(t, pc.bake.enable_gi, true)
+	testing.expect_value(t, pc.bake.gi_samples, 128)
+	testing.expect_value(t, pc.bake.max_bounces, 4)
+	testing.expect_value(t, pc.bake.shadow_samples, 8)
+	testing.expect(t, abs(pc.bake.ray_bias - 0.005) < 1e-6, "bias mismatch")
+	testing.expect(t, abs(pc.diffuse_boost - 1.25) < 1e-6, "diffuseBoost mismatch")
+	testing.expect_value(t, pc.env.kind, .Sky_Light)
+	testing.expect(t, abs(pc.env.sky_color.z - 1.0) < 1e-6, "sky blue mismatch")
+	testing.expect_value(t, len(pc.xincludes), 1)
+	testing.expect_value(t, pc.xincludes[0], "texture_alltextures.xml")
+}

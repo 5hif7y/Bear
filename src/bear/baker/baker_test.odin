@@ -1,0 +1,203 @@
+package baker
+
+import "core:math"
+import "core:math/linalg"
+import "core:testing"
+
+@(test)
+test_rnm_basis_properties :: proc(t: ^testing.T) {
+	n := Vec3{0, 0, 1}
+	for i in 0 ..< 3 {
+		len_i := linalg.length(RNM_BASIS[i])
+		testing.expectf(t, abs(len_i - 1.0) < 1e-5, "basis %d length = %f, expected 1", i, len_i)
+
+		ndot := linalg.dot(RNM_BASIS[i], n)
+		testing.expectf(t, abs(ndot - INV_SQRT_3) < 1e-5, "dot(b%d, N) = %f, expected 1/sqrt(3)", i, ndot)
+
+		for j in i + 1 ..< 3 {
+			d := linalg.dot(RNM_BASIS[i], RNM_BASIS[j])
+			testing.expectf(t, abs(d) < 1e-5, "dot(b%d, b%d) = %f, expected 0", i, j, d)
+		}
+	}
+}
+
+@(test)
+test_rnm_simple_and_quantize_roundtrip :: proc(t: ^testing.T) {
+	s: RNM_Sample
+	rnm_accumulate(&s, {0.2, 0.4, math.sqrt(f32(1.0 - 0.04 - 0.16))}, {2.5, 1.2, 0.6})
+	rnm_accumulate(&s, {-0.5, -0.2, math.sqrt(f32(1.0 - 0.25 - 0.04))}, {0.4, 0.9, 1.8})
+	rnm_finalize(&s, 1.0)
+
+	expected_simple := (s.dir[0] + s.dir[1] + s.dir[2]) * INV_SQRT_3
+	diff := linalg.length(s.simple - expected_simple)
+	testing.expectf(t, diff < 1e-6, "simple mismatch: diff=%f", diff)
+
+	// Verify ratio (L0 + L1 + L2) / simple == sqrt(3)
+	sum_x := s.dir[0].x + s.dir[1].x + s.dir[2].x
+	ratio := sum_x / s.simple.x
+	testing.expectf(t, abs(ratio - SQRT_3) < 1e-4, "ratio = %f, expected sqrt(3)", ratio)
+
+	// Quantisation + decode roundtrip within 8-bit sRGB error
+	samples := []RNM_Sample{s}
+	scales := compute_component_scales(samples, nil)
+	c := rnm_coeffs(s)
+	for k in 0 ..< 4 {
+		q := quantize_coeff(c[k], scales[k])
+		dec := decode_coeff(q, scales[k])
+		err := linalg.length(dec - c[k])
+		testing.expectf(t, err < 0.05, "coeff %d roundtrip err=%f", k, err)
+	}
+}
+
+@(test)
+test_bvh_matches_bruteforce :: proc(t: ^testing.T) {
+	scene := make_cornell_box_scene(16)
+	defer destroy_cornell_box_scene(&scene)
+
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	rng := rng_seed(0x1234_5678)
+	for i in 0 ..< 128 {
+		origin := Vec3{
+			rng_f32(&rng) * 1.6 - 0.8,
+			rng_f32(&rng) * 1.6 - 0.8,
+			rng_f32(&rng) * 1.6 + 0.2,
+		}
+		dir := linalg.normalize0(Vec3{
+			rng_f32(&rng) * 2.0 - 1.0,
+			rng_f32(&rng) * 2.0 - 1.0,
+			rng_f32(&rng) * 2.0 - 1.0,
+		})
+		ray := make_ray(origin, dir)
+
+		bvh_hit, bvh_ok := bvh_intersect_closest(&bvh, ray, 1e-3, math.INF_F32, .GI_Bounce)
+
+		bf_t := math.INF_F32
+		bf_ok := false
+		for &tri in bvh.tris {
+			ok, ht, _, _, _ := intersect_triangle(ray, &tri, 1e-3, bf_t)
+			if ok {
+				bf_t = ht
+				bf_ok = true
+			}
+		}
+
+		testing.expectf(t, bvh_ok == bf_ok, "ray %d: bvh_ok=%v bf_ok=%v", i, bvh_ok, bf_ok)
+		if bvh_ok && bf_ok {
+			testing.expectf(t, abs(bvh_hit.t - bf_t) < 1e-4, "ray %d: bvh_t=%f bf_t=%f", i, bvh_hit.t, bf_t)
+		}
+	}
+}
+
+@(test)
+test_cornell_box_bake_direct_shadow_and_gi :: proc(t: ^testing.T) {
+	tile :: 24
+	scene := make_cornell_box_scene(tile)
+	defer destroy_cornell_box_scene(&scene)
+
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg := default_bake_config()
+	cfg.gi_samples = 48
+	cfg.max_bounces = 2
+	cfg.shadow_samples = 4
+
+	atlases := bake_atlases(&scene, &bvh, &cfg)
+	defer {
+		for &a in atlases do atlas_output_destroy(&a)
+		delete(atlases)
+	}
+
+	testing.expect_value(t, len(atlases), 1)
+	a := &atlases[0]
+	testing.expect_value(t, len(a.components), 6)
+
+	// 1. Verify observed simple = (L0 + L1 + L2) / sqrt(3) on all valid texels
+	valid_count := 0
+	for idx in 0 ..< a.width * a.height {
+		if !a.valid[idx] do continue
+		valid_count += 1
+		expected := (a.linear[0][idx] + a.linear[1][idx] + a.linear[2][idx]) * INV_SQRT_3
+		diff := linalg.length(a.linear[3][idx] - expected)
+		testing.expectf(t, diff < 1e-4, "texel %d simple mismatch: %f", idx, diff)
+	}
+	testing.expect(t, valid_count > tile * tile * 4, "expected most atlas texels to be valid")
+
+	// 2. Shadow test on Floor (region [0..tile, 0..tile]):
+	// Center (x=tile/2, y=tile/2) is under the occluder slab; corner near (3, 3) is lit directly.
+	shadow_idx := (tile / 2) * a.width + (tile / 2)
+	lit_idx := 3 * a.width + 3
+	shadow_lum := a.linear[3][shadow_idx].x + a.linear[3][shadow_idx].y + a.linear[3][shadow_idx].z
+	lit_lum := a.linear[3][lit_idx].x + a.linear[3][lit_idx].y + a.linear[3][lit_idx].z
+	testing.expectf(
+		t,
+		lit_lum > shadow_lum * 2.0,
+		"expected occluded floor center (%.4f) to be much darker than lit floor (%.4f)",
+		shadow_lum,
+		lit_lum,
+	)
+
+	// 3. Indirect GI colour bleeding on BackWall (region [2*tile..3*tile, 0..tile]):
+	// Near LeftRedWall (px = 2*tile + 2) should have R > G; near RightGreenWall (px = 3*tile - 3) should have G > R.
+	red_side_sum := Vec3{}
+	green_side_sum := Vec3{}
+	for py in 4 ..< tile - 4 {
+		red_side_sum += a.linear[3][py * a.width + (2 * tile + 2)]
+		green_side_sum += a.linear[3][py * a.width + (3 * tile - 3)]
+	}
+	testing.expectf(
+		t,
+		red_side_sum.x > red_side_sum.y,
+		"expected red colour bleeding near red wall: R=%.4f G=%.4f",
+		red_side_sum.x,
+		red_side_sum.y,
+	)
+	testing.expectf(
+		t,
+		green_side_sum.y > green_side_sum.x,
+		"expected green colour bleeding near green wall: R=%.4f G=%.4f",
+		green_side_sum.x,
+		green_side_sum.y,
+	)
+
+	// 4. Per-component scales exist and differ across components
+	floor_scale := a.components[0].scales[3].x
+	occluder_scale := a.components[5].scales[3].x
+	testing.expectf(
+		t,
+		abs(floor_scale - occluder_scale) > 1e-3,
+		"expected distinct per-component scales (floor=%.4f, occluder=%.4f)",
+		floor_scale,
+		occluder_scale,
+	)
+}
+
+@(test)
+test_vertex_bake :: proc(t: ^testing.T) {
+	scene := make_cornell_box_scene(8)
+	defer destroy_cornell_box_scene(&scene)
+
+	scene.components[0].bake_vertex = true
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg := default_bake_config()
+	cfg.gi_samples = 16
+	cfg.max_bounces = 1
+
+	vouts := bake_vertices(&scene, &bvh, &cfg)
+	defer {
+		for &vo in vouts do vertex_bake_output_destroy(&vo)
+		delete(vouts)
+	}
+
+	testing.expect_value(t, len(vouts), 1)
+	testing.expect_value(t, len(vouts[0].samples), 4)
+	for s, i in vouts[0].samples {
+		expected := (s.dir[0] + s.dir[1] + s.dir[2]) * INV_SQRT_3
+		testing.expectf(t, linalg.length(s.simple - expected) < 1e-5, "vertex %d simple mismatch", i)
+		testing.expectf(t, s.simple.x > 0.0, "vertex %d expected non-zero lighting", i)
+	}
+}

@@ -1,0 +1,615 @@
+// CPU Monte Carlo path tracer and RNM lightmap baker (atlas + per-vertex).
+package baker
+
+import "core:math"
+import "core:math/linalg"
+
+// Deterministic SplitMix64 PRNG (fast, zero allocations, reproducible per texel).
+RNG :: struct {
+	state: u64,
+}
+
+rng_seed :: proc(seed: u64) -> RNG {
+	s := seed
+	if s == 0 do s = 0x9E37_79B9_7F4A_7C15
+	return RNG{state = s}
+}
+
+rng_next_u64 :: proc(r: ^RNG) -> u64 {
+	r.state += 0x9E37_79B9_7F4A_7C15
+	z := r.state
+	z = (z ~ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+	z = (z ~ (z >> 27)) * 0x94D0_49BB_1331_11EB
+	return z ~ (z >> 31)
+}
+
+rng_f32 :: proc(r: ^RNG) -> f32 {
+	return f32(rng_next_u64(r) >> 40) * (1.0 / 16777216.0)
+}
+
+// Uniform hemisphere sample in tangent space (z >= 0), pdf = 1 / (2*pi).
+sample_hemisphere_uniform :: proc(u1, u2: f32) -> Vec3 {
+	z := u1
+	r := math.sqrt(max(0.0, 1.0 - z * z))
+	phi := 2.0 * math.PI * u2
+	return {r * math.cos(phi), r * math.sin(phi), z}
+}
+
+// Cosine-weighted hemisphere sample in tangent space (z >= 0), pdf = z / pi.
+sample_hemisphere_cosine :: proc(u1, u2: f32) -> Vec3 {
+	r := math.sqrt(max(0.0, u1))
+	phi := 2.0 * math.PI * u2
+	x := r * math.cos(phi)
+	y := r * math.sin(phi)
+	z := math.sqrt(max(0.0, 1.0 - x * x - y * y))
+	return {x, y, z}
+}
+
+// Uniform point on unit disk (for soft shadow sampling).
+sample_disk :: proc(u1, u2: f32) -> Vec2 {
+	r := math.sqrt(max(0.0, u1))
+	phi := 2.0 * math.PI * u2
+	return {r * math.cos(phi), r * math.sin(phi)}
+}
+
+// Evaluates environment sky radiance in a world direction.
+eval_environment :: proc(env: Environment, dir: Vec3) -> Vec3 {
+	if env.kind == .None do return {0, 0, 0}
+	if dir.z >= 0.0 {
+		return env.sky_color * env.gi_intensity
+	}
+	return env.lower_color * env.gi_intensity
+}
+
+// Distance attenuation supporting UE3's smooth radial falloff (`unrealAttenuation`).
+light_attenuation :: proc(light: ^Light, dist: f32) -> f32 {
+	if light.radius > 0.0 && dist >= light.radius do return 0.0
+	if light.unreal_attenuation && light.radius > 0.0 {
+		ratio := dist / light.radius
+		base := clamp(1.0 - ratio * ratio, 0.0, 1.0)
+		exp := light.falloff_exponent if light.falloff_exponent > 0.0 else 2.0
+		return math.pow(base, exp)
+	}
+	inv_sq := 1.0 / max(dist * dist, 1e-4)
+	if light.radius > 0.0 {
+		// Smooth window to zero at cutoff radius
+		r4 := (dist / light.radius)
+		r4 = r4 * r4
+		r4 = r4 * r4
+		window := clamp(1.0 - r4, 0.0, 1.0)
+		return inv_sq * window * window
+	}
+	return inv_sq
+}
+
+// Spot cone angular attenuation.
+spot_cone_attenuation :: proc(light: ^Light, light_to_point: Vec3) -> f32 {
+	cos_theta := linalg.dot(linalg.normalize0(light.direction), light_to_point)
+	cos_outer := math.cos(light.outer_cone_rad)
+	if cos_theta <= cos_outer do return 0.0
+	cos_inner := math.cos(light.inner_cone_rad)
+	if cos_theta >= cos_inner do return 1.0
+	t := clamp((cos_theta - cos_outer) / max(cos_inner - cos_outer, 1e-6), 0.0, 1.0)
+	exp := light.penumbra_exponent if light.penumbra_exponent > 0.0 else 1.0
+	return math.pow(t, exp)
+}
+
+// Evaluates direct lighting at a surface point into an RNM_Sample (for the primary bake point).
+eval_direct_rnm :: proc(
+	scene: ^Scene,
+	bvh: ^BVH,
+	pos, t_vec, b_vec, n_vec: Vec3,
+	comp_idx: int,
+	receive_shadows: bool,
+	cfg: ^Bake_Config,
+	rng: ^RNG,
+	out: ^RNM_Sample,
+) {
+	origin := pos + n_vec * cfg.ray_bias
+
+	for &light in scene.lights {
+		scale := light.direct_scale if light.direct_scale > 0.0 else 1.0
+		base_col := light.color * light.intensity * scale
+		if base_col.x <= 0 && base_col.y <= 0 && base_col.z <= 0 do continue
+
+		n_samples := light.shadow_samples if light.shadow_samples > 0 else cfg.shadow_samples
+		if n_samples < 1 do n_samples = 1
+		if light.kind == .Point && light.shadow_radius <= 0.0 do n_samples = 1
+		if light.kind == .Spot && light.shadow_radius <= 0.0 do n_samples = 1
+		if light.kind == .Directional && light.shadow_angle_rad <= 0.0 do n_samples = 1
+
+		inv_s := 1.0 / f32(n_samples)
+
+		for _ in 0 ..< n_samples {
+			wi: Vec3
+			max_t: f32
+			radiance := base_col
+
+			switch light.kind {
+			case .Point:
+				target := light.position
+				if light.shadow_radius > 0.0 {
+					to_l := linalg.normalize0(light.position - pos)
+					lt, lb := orthonormal_basis(to_l)
+					d := sample_disk(rng_f32(rng), rng_f32(rng)) * light.shadow_radius
+					target += lt * d.x + lb * d.y
+				}
+				delta := target - origin
+				dist := linalg.length(delta)
+				if dist < 1e-5 do continue
+				wi = delta / dist
+				max_t = dist - cfg.ray_bias
+				radiance *= light_attenuation(&light, dist)
+
+			case .Spot:
+				target := light.position
+				if light.shadow_radius > 0.0 {
+					to_l := linalg.normalize0(light.position - pos)
+					lt, lb := orthonormal_basis(to_l)
+					d := sample_disk(rng_f32(rng), rng_f32(rng)) * light.shadow_radius
+					target += lt * d.x + lb * d.y
+				}
+				delta := target - origin
+				dist := linalg.length(delta)
+				if dist < 1e-5 do continue
+				wi = delta / dist
+				max_t = dist - cfg.ray_bias
+				cone := spot_cone_attenuation(&light, -wi)
+				if cone <= 0.0 do continue
+				radiance *= light_attenuation(&light, dist) * cone
+
+			case .Directional:
+				dir := linalg.normalize0(-light.direction)
+				if light.shadow_angle_rad > 0.0 {
+					lt, lb := orthonormal_basis(dir)
+					d := sample_disk(rng_f32(rng), rng_f32(rng)) * math.tan(light.shadow_angle_rad)
+					dir = linalg.normalize0(dir + lt * d.x + lb * d.y)
+				}
+				wi = dir
+				max_t = math.INF_F32
+
+			case .Area:
+				su := rng_f32(rng) * 2.0 - 1.0
+				sv := rng_f32(rng) * 2.0 - 1.0
+				target := light.position + light.area_u * su + light.area_v * sv
+				delta := target - origin
+				dist := linalg.length(delta)
+				if dist < 1e-5 do continue
+				wi = delta / dist
+				max_t = dist - cfg.ray_bias
+				l_norm := linalg.normalize0(light.direction)
+				cos_l := linalg.dot(l_norm, -wi)
+				if cos_l <= 0.0 do continue
+				area := 4.0 * linalg.length(linalg.cross(light.area_u, light.area_v))
+				radiance *= (cos_l * area) / max(dist * dist, 1e-4)
+			}
+
+			ndotl := linalg.dot(wi, n_vec)
+			if ndotl <= 0.0 do continue
+			if radiance.x <= 0 && radiance.y <= 0 && radiance.z <= 0 do continue
+
+			if receive_shadows && max_t > cfg.ray_bias {
+				sray := make_ray(origin, wi)
+				if bvh_intersect_any(bvh, sray, cfg.ray_bias, max_t, .Shadow, comp_idx) {
+					continue
+				}
+			}
+
+			w_tan := Vec3{linalg.dot(wi, t_vec), linalg.dot(wi, b_vec), ndotl}
+			rnm_accumulate(out, w_tan, radiance * inv_s)
+		}
+	}
+}
+
+// Evaluates direct Lambertian irradiance (E / pi) at a secondary GI bounce hit point.
+@(private = "file")
+eval_direct_bounce :: proc(
+	scene: ^Scene,
+	bvh: ^BVH,
+	pos, n_vec: Vec3,
+	comp_idx: int,
+	cfg: ^Bake_Config,
+	rng: ^RNG,
+) -> Vec3 {
+	origin := pos + n_vec * cfg.ray_bias
+	total: Vec3
+
+	for &light in scene.lights {
+		scale := light.indirect_scale if light.indirect_scale > 0.0 else 1.0
+		base_col := light.color * light.intensity * scale
+		if base_col.x <= 0 && base_col.y <= 0 && base_col.z <= 0 do continue
+
+		wi: Vec3
+		max_t: f32
+		radiance := base_col
+
+		switch light.kind {
+		case .Point:
+			delta := light.position - origin
+			dist := linalg.length(delta)
+			if dist < 1e-5 do continue
+			wi = delta / dist
+			max_t = dist - cfg.ray_bias
+			radiance *= light_attenuation(&light, dist)
+
+		case .Spot:
+			delta := light.position - origin
+			dist := linalg.length(delta)
+			if dist < 1e-5 do continue
+			wi = delta / dist
+			max_t = dist - cfg.ray_bias
+			cone := spot_cone_attenuation(&light, -wi)
+			if cone <= 0.0 do continue
+			radiance *= light_attenuation(&light, dist) * cone
+
+		case .Directional:
+			wi = linalg.normalize0(-light.direction)
+			max_t = math.INF_F32
+
+		case .Area:
+			su := rng_f32(rng) * 2.0 - 1.0
+			sv := rng_f32(rng) * 2.0 - 1.0
+			target := light.position + light.area_u * su + light.area_v * sv
+			delta := target - origin
+			dist := linalg.length(delta)
+			if dist < 1e-5 do continue
+			wi = delta / dist
+			max_t = dist - cfg.ray_bias
+			cos_l := linalg.dot(linalg.normalize0(light.direction), -wi)
+			if cos_l <= 0.0 do continue
+			area := 4.0 * linalg.length(linalg.cross(light.area_u, light.area_v))
+			radiance *= (cos_l * area) / max(dist * dist, 1e-4)
+		}
+
+		ndotl := linalg.dot(wi, n_vec)
+		if ndotl <= 0.0 do continue
+		if max_t > cfg.ray_bias {
+			sray := make_ray(origin, wi)
+			if bvh_intersect_any(bvh, sray, cfg.ray_bias, max_t, .Shadow, comp_idx) {
+				continue
+			}
+		}
+
+		total += radiance * (ndotl / math.PI)
+	}
+
+	return total
+}
+
+// Traces an indirect GI path starting from `ray` and returns incoming radiance L.
+@(private = "file")
+trace_indirect_radiance :: proc(
+	scene: ^Scene,
+	bvh: ^BVH,
+	initial_ray: Ray,
+	start_comp_idx: int,
+	cfg: ^Bake_Config,
+	rng: ^RNG,
+) -> Vec3 {
+	ray := initial_ray
+	throughput := Vec3{1, 1, 1}
+	radiance := Vec3{0, 0, 0}
+	ignore_comp := start_comp_idx
+
+	for bounce in 0 ..< cfg.max_bounces {
+		hit, ok := bvh_intersect_closest(bvh, ray, cfg.ray_bias, math.INF_F32, .GI_Bounce, ignore_comp)
+		if !ok {
+			radiance += throughput * eval_environment(scene.environment, ray.dir)
+			break
+		}
+
+		ignore_comp = hit.component_idx
+		mat := default_material("fallback", {0.5, 0.5, 0.5})
+		if hit.material_idx >= 0 && hit.material_idx < len(scene.materials) {
+			mat = scene.materials[hit.material_idx]
+		}
+
+		// Emissive contribution
+		radiance += throughput * mat.emissive * mat.emissive_gi_scale
+
+		// Orient normal toward incoming ray
+		n := hit.normal
+		if linalg.dot(n, ray.dir) > 0.0 {
+			n = -n
+		}
+
+		// Direct lighting at hit point (next-event estimation)
+		albedo := mat.diffuse * mat.diffuse_gi_boost
+		direct := eval_direct_bounce(scene, bvh, hit.position, n, hit.component_idx, cfg, rng)
+		radiance += throughput * albedo * direct
+
+		// Prepare next bounce
+		throughput *= albedo
+		if bounce >= 1 {
+			p := clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95)
+			if rng_f32(rng) > p do break
+			throughput *= (1.0 / p)
+		}
+
+		ht, hb := orthonormal_basis(n)
+		local_dir := sample_hemisphere_cosine(rng_f32(rng), rng_f32(rng))
+		next_dir := linalg.normalize0(ht * local_dir.x + hb * local_dir.y + n * local_dir.z)
+		ray = make_ray(hit.position + n * cfg.ray_bias, next_dir)
+	}
+
+	return radiance
+}
+
+// Evaluates full RNM lighting (direct + optional indirect GI) at a surface point.
+bake_point_rnm :: proc(
+	scene: ^Scene,
+	bvh: ^BVH,
+	pos, t_vec, b_vec, n_vec: Vec3,
+	comp_idx: int,
+	flags: Render_Flags,
+	cfg: ^Bake_Config,
+	rng: ^RNG,
+) -> RNM_Sample {
+	sample: RNM_Sample
+
+	// 1. Direct lighting
+	receive_shadows := !(.Disable_Receive_Shadows in flags)
+	eval_direct_rnm(scene, bvh, pos, t_vec, b_vec, n_vec, comp_idx, receive_shadows, cfg, rng, &sample)
+
+	// 2. Indirect GI (uniform hemisphere sampling on primary bounce avoids grazing singularities)
+	if cfg.enable_gi && !(.Disable_Receive_GI in flags) && cfg.gi_samples > 0 && cfg.max_bounces > 0 {
+		origin := pos + n_vec * cfg.ray_bias
+		// Integral of L(w) * max(0, dot(w, b_i)) dw with pdf = 1/(2*pi), normalised by 1/pi => factor = 2 / N
+		weight := 2.0 / f32(cfg.gi_samples)
+		for _ in 0 ..< cfg.gi_samples {
+			w_tan := sample_hemisphere_uniform(rng_f32(rng), rng_f32(rng))
+			w_world := linalg.normalize0(t_vec * w_tan.x + b_vec * w_tan.y + n_vec * w_tan.z)
+			ray := make_ray(origin, w_world)
+			L := trace_indirect_radiance(scene, bvh, ray, comp_idx, cfg, rng)
+			rnm_accumulate(&sample, w_tan, L * weight)
+		}
+	}
+
+	// Finalise: compute observed 4th "simple" coefficient = (L0 + L1 + L2) / sqrt(3)
+	rnm_finalize(&sample, 1.0)
+	return sample
+}
+
+// Per-component quantisation record (maps to ComponentMinMaxVec in _tpRnm.xml).
+Component_Scale_Record :: struct {
+	component_name: string,
+	region:         Atlas_Region,
+	scales:         [4]Vec3,
+}
+
+// Baked output for a single lightmap atlas texture.
+Atlas_Output :: struct {
+	name:       string,
+	width:      int,
+	height:     int,
+	// 4 sRGB-quantised RGB8 images (coeff 0..2 directional, 3 simple), row-major top-down.
+	pixels:     [4][][3]u8,
+	// 4 linear HDR images (optional diagnostic / oracle comparison), row-major top-down.
+	linear:     [4][]Vec3,
+	// Validity mask (true for texels belonging to at least one rasterised triangle or dilated gutter).
+	valid:      []bool,
+	// Independent scales computed per component (docs/spec/04-job-output.md §4.1).
+	components: [dynamic]Component_Scale_Record,
+}
+
+atlas_output_destroy :: proc(a: ^Atlas_Output) {
+	for k in 0 ..< 4 {
+		delete(a.pixels[k])
+		delete(a.linear[k])
+	}
+	delete(a.valid)
+	delete(a.components)
+}
+
+// Point-in-triangle barycentric coordinates in 2D.
+@(private = "file")
+barycentric_2d :: proc(p, a, b, c: Vec2) -> (w0, w1, w2: f32, ok: bool) {
+	v0 := b - a
+	v1 := c - a
+	v2 := p - a
+	denom := v0.x * v1.y - v1.x * v0.y
+	if abs(denom) < 1e-10 do return 0, 0, 0, false
+	inv := 1.0 / denom
+	w1 = (v2.x * v1.y - v1.x * v2.y) * inv
+	w2 = (v0.x * v2.y - v2.x * v0.y) * inv
+	w0 = 1.0 - w1 - w2
+	EPS :: f32(-1e-4)
+	return w0, w1, w2, (w0 >= EPS && w1 >= EPS && w2 >= EPS)
+}
+
+// Dilates valid texels into adjacent invalid gutter texels to prevent dark seams on UV borders.
+@(private = "file")
+dilate_region :: proc(samples: []RNM_Sample, valid: []bool, rw, rh, passes: int) {
+	if passes <= 0 do return
+	next_samples := make([]RNM_Sample, rw * rh)
+	next_valid := make([]bool, rw * rh)
+	defer delete(next_samples)
+	defer delete(next_valid)
+
+	offsets := [8][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}
+
+	for _ in 0 ..< passes {
+		copy(next_samples, samples)
+		copy(next_valid, valid)
+		changed := false
+
+		for y in 0 ..< rh {
+			for x in 0 ..< rw {
+				idx := y * rw + x
+				if valid[idx] do continue
+				acc: RNM_Sample
+				count := 0
+				for off in offsets {
+					nx := x + off[0]
+					ny := y + off[1]
+					if nx < 0 || nx >= rw || ny < 0 || ny >= rh do continue
+					nidx := ny * rw + nx
+					if !valid[nidx] do continue
+					for k in 0 ..< 3 do acc.dir[k] += samples[nidx].dir[k]
+					acc.simple += samples[nidx].simple
+					count += 1
+				}
+				if count > 0 {
+					inv := 1.0 / f32(count)
+					for k in 0 ..< 3 do acc.dir[k] *= inv
+					acc.simple *= inv
+					next_samples[idx] = acc
+					next_valid[idx] = true
+					changed = true
+				}
+			}
+		}
+
+		copy(samples, next_samples)
+		copy(valid, next_valid)
+		if !changed do break
+	}
+}
+
+// Bakes all texture-mapped components in `scene` into one Atlas_Output per Atlas_Desc.
+bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Output {
+	outputs := make([]Atlas_Output, len(scene.atlases))
+	for desc, ai in scene.atlases {
+		n := desc.width * desc.height
+		out := &outputs[ai]
+		out.name = desc.name
+		out.width = desc.width
+		out.height = desc.height
+		for k in 0 ..< 4 {
+			out.pixels[k] = make([][3]u8, n)
+			out.linear[k] = make([]Vec3, n)
+		}
+		out.valid = make([]bool, n)
+	}
+
+	for &comp, c_idx in scene.components {
+		if comp.bake_vertex do continue
+		r := comp.atlas_region
+		if r.atlas_index < 0 || r.atlas_index >= len(outputs) do continue
+		rw := r.x1 - r.x0
+		rh := r.y1 - r.y0
+		if rw <= 0 || rh <= 0 do continue
+
+		out := &outputs[r.atlas_index]
+		region_samples := make([]RNM_Sample, rw * rh)
+		region_valid := make([]bool, rw * rh)
+		defer delete(region_samples)
+		defer delete(region_valid)
+
+		tri_n := len(comp.indices) / 3
+		for ti in 0 ..< tri_n {
+			v0 := comp.vertices[comp.indices[ti * 3 + 0]]
+			v1 := comp.vertices[comp.indices[ti * 3 + 1]]
+			v2 := comp.vertices[comp.indices[ti * 3 + 2]]
+
+			// Map LightmapUV [0..1] into local region pixel space [0..rw) x [0..rh)
+			uv0 := Vec2{v0.lightmap_uv.x * f32(rw), v0.lightmap_uv.y * f32(rh)}
+			uv1 := Vec2{v1.lightmap_uv.x * f32(rw), v1.lightmap_uv.y * f32(rh)}
+			uv2 := Vec2{v2.lightmap_uv.x * f32(rw), v2.lightmap_uv.y * f32(rh)}
+
+			min_x := clamp(int(math.floor(min(uv0.x, min(uv1.x, uv2.x)))), 0, rw - 1)
+			max_x := clamp(int(math.ceil(max(uv0.x, max(uv1.x, uv2.x)))), 0, rw - 1)
+			min_y := clamp(int(math.floor(min(uv0.y, min(uv1.y, uv2.y)))), 0, rh - 1)
+			max_y := clamp(int(math.ceil(max(uv0.y, max(uv1.y, uv2.y)))), 0, rh - 1)
+
+			for py in min_y ..= max_y {
+				for px in min_x ..= max_x {
+					p := Vec2{f32(px) + 0.5, f32(py) + 0.5}
+					w0, w1, w2, inside := barycentric_2d(p, uv0, uv1, uv2)
+					if !inside do continue
+
+					w0 = max(0.0, w0)
+					w1 = max(0.0, w1)
+					w2 = max(0.0, w2)
+					wsum := w0 + w1 + w2
+					if wsum <= 0.0 do continue
+					w0 /= wsum; w1 /= wsum; w2 /= wsum
+
+					pos := v0.position * w0 + v1.position * w1 + v2.position * w2
+					nrm := linalg.normalize0(v0.normal * w0 + v1.normal * w1 + v2.normal * w2)
+					tan := linalg.normalize0(v0.tangent * w0 + v1.tangent * w1 + v2.tangent * w2)
+					bit := linalg.normalize0(v0.bitangent * w0 + v1.bitangent * w1 + v2.bitangent * w2)
+					if linalg.length2(tan) < 1e-6 || linalg.length2(bit) < 1e-6 {
+						tan, bit = orthonormal_basis(nrm)
+					}
+
+					texel_seed := cfg.seed ~ (u64(c_idx + 1) * 0x9E37_79B9) ~ (u64(py * rw + px + 1) * 0xBF58_476D)
+					rng := rng_seed(texel_seed)
+					idx := py * rw + px
+					region_samples[idx] = bake_point_rnm(scene, bvh, pos, tan, bit, nrm, c_idx, comp.flags, cfg, &rng)
+					region_valid[idx] = true
+				}
+			}
+		}
+
+		dilate_region(region_samples, region_valid, rw, rh, cfg.gutter_dilation)
+
+		// Per-component normalisation scales (observed in docs/spec/04-job-output.md §4.1)
+		scales := compute_component_scales(region_samples, region_valid)
+		append(&out.components, Component_Scale_Record{
+			component_name = comp.name,
+			region         = r,
+			scales         = scales,
+		})
+
+		for py in 0 ..< rh {
+			ay := r.y0 + py
+			if ay < 0 || ay >= out.height do continue
+			for px in 0 ..< rw {
+				ax := r.x0 + px
+				if ax < 0 || ax >= out.width do continue
+				lidx := py * rw + px
+				if !region_valid[lidx] do continue
+				aidx := ay * out.width + ax
+				c := rnm_coeffs(region_samples[lidx])
+				for k in 0 ..< 4 {
+					out.linear[k][aidx] = c[k]
+					out.pixels[k][aidx] = quantize_coeff(c[k], scales[k])
+				}
+				out.valid[aidx] = true
+			}
+		}
+	}
+
+	return outputs
+}
+
+// Per-vertex RNM lightmap output for a single vertex-lit component.
+Vertex_Bake_Output :: struct {
+	component_name: string,
+	samples:        []RNM_Sample,
+	scales:         [4]Vec3,
+}
+
+vertex_bake_output_destroy :: proc(v: ^Vertex_Bake_Output) {
+	delete(v.samples)
+}
+
+// Bakes per-vertex RNM lightmaps for all components with `bake_vertex == true`.
+bake_vertices :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> [dynamic]Vertex_Bake_Output {
+	results: [dynamic]Vertex_Bake_Output
+
+	for &comp, c_idx in scene.components {
+		if !comp.bake_vertex do continue
+		samples := make([]RNM_Sample, len(comp.vertices))
+		for v, vi in comp.vertices {
+			nrm := linalg.normalize0(v.normal)
+			tan := v.tangent
+			bit := v.bitangent
+			if linalg.length2(tan) < 1e-6 || linalg.length2(bit) < 1e-6 {
+				tan, bit = orthonormal_basis(nrm)
+			}
+			v_seed := cfg.seed ~ (u64(c_idx + 1) * 0x517C_C1B7) ~ (u64(vi + 1) * 0x94D0_49BB)
+			rng := rng_seed(v_seed)
+			samples[vi] = bake_point_rnm(scene, bvh, v.position, tan, bit, nrm, c_idx, comp.flags, cfg, &rng)
+		}
+		scales := compute_component_scales(samples, nil)
+		append(&results, Vertex_Bake_Output{
+			component_name = comp.name,
+			samples        = samples,
+			scales         = scales,
+		})
+	}
+
+	return results
+}
