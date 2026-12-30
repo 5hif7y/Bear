@@ -403,3 +403,30 @@ test_gi_settings_intensity_and_saturation :: proc(t: ^testing.T) {
 	gray := baker.apply_saturation({1, 0, 0}, 0.0)
 	testing.expect(t, abs(gray.x - 0.2126) < 1e-4 && abs(gray.y - 0.2126) < 1e-4 && abs(gray.z - 0.2126) < 1e-4, "desaturated red")
 }
+
+@(test)
+test_config_render_camera_preview :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir, _ := filepath.join({tmp_root, "bear_cam_render_test"}, context.temp_allocator)
+	res_dir, _ := filepath.join({tmp_dir, "result"}, context.temp_allocator)
+	os.make_directory_all(res_dir)
+	defer os.remove_all(tmp_dir)
+
+	write_f :: proc(dir, name, content: string) -> bool {
+		p, _ := filepath.join({dir, name}, context.temp_allocator)
+		return os.write_entire_file(p, transmute([]u8)content) == nil
+	}
+
+	testing.expect(t, write_f(tmp_dir, "uedit.fbx", SAMPLE_UEDIT_FBX), "write uedit.fbx")
+	testing.expect(t, write_f(tmp_dir, "lights.fbx", SAMPLE_LIGHTS_FBX), "write lights.fbx")
+	testing.expect(t, write_f(tmp_dir, "files.xml", `<inputspecification version="1"><filelist><file>lights.fbx</file><file>uedit.fbx</file></filelist></inputspecification>`), "write files.xml")
+	testing.expect(t, write_f(tmp_dir, "config-render.xml", `<ILConfig><GISettings><enableGI>false</enableGI></GISettings><FrameSettings><width>32</width><height>32</height><outputFile>cam_test.tga</outputFile></FrameSettings></ILConfig>`), "write config-render.xml")
+
+	cfg_path, _ := filepath.join({tmp_dir, "config-render.xml"}, context.temp_allocator)
+	r := run_job(cfg_path, tmp_dir, res_dir, true)
+	testing.expectf(t, r.ok, "camera preview run_job failed: %s", r.error_msg)
+	testing.expect_value(t, r.atlases_written, 1)
+
+	out_tga, _ := filepath.join({res_dir, "cam_test.tga"}, context.temp_allocator)
+	testing.expect(t, os.exists(out_tga), "missing camera preview TGA")
+}

@@ -520,6 +520,39 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 
 	cfg_lower := strings.to_lower(filepath.base(config_xml_path), context.temp_allocator)
 
+	// Camera render preview job (`config-render.xml`)
+	if strings.contains(cfg_lower, "render") || strings.contains(string(cfg_bytes), "<FrameSettings") {
+		w := 256
+		h := 256
+		if v, ok := extract_xml_tag_first(string(cfg_bytes), "width"); ok {
+			if n, nok := strconv.parse_int(v); nok && n > 0 do w = n
+		}
+		if v, ok := extract_xml_tag_first(string(cfg_bytes), "height"); ok {
+			if n, nok := strconv.parse_int(v); nok && n > 0 do h = n
+		}
+		out_name := "render_preview.tga"
+		if v, ok := extract_xml_tag_first(string(cfg_bytes), "outputFile"); ok && len(v) > 0 {
+			out_name = v
+		} else if v2, ok2 := extract_xml_tag_first(string(cfg_bytes), "targetfile"); ok2 && len(v2) > 0 {
+			out_name = v2
+		}
+		out_path := out_name
+		if !filepath.is_abs(out_path) {
+			out_path, _ = filepath.join({out_dir, out_name}, context.temp_allocator)
+		}
+
+		bvh := baker.bvh_build(&scene)
+		defer baker.bvh_destroy(&bvh)
+
+		cam := baker.auto_frame_camera(&scene, w, h)
+		pixels := baker.render_camera_preview(&scene, &bvh, cam, &pc.bake)
+		defer delete(pixels)
+		if !baker.write_tga_rgb8(out_path, w, h, pixels) {
+			return Job_Run_Result{error_msg = fmt.tprintf("failed writing camera preview %q", out_path), ok = false}
+		}
+		return Job_Run_Result{atlases_written = 1, ok = true}
+	}
+
 	// Probe volume job (`config-lightprobe.xml` or `<PointCloudBake>`)
 	if strings.contains(cfg_lower, "lightprobe") || strings.contains(string(cfg_bytes), "PointCloudBake") {
 		inputs := extract_xml_tags(string(cfg_bytes), "input")

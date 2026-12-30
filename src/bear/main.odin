@@ -200,12 +200,13 @@ main :: proc() {
 			explicit_files_xml = inv.resolved.config_xml
 		}
 		if len(job_dir) > 0 {
-			known := [5]string{
+			known := [6]string{
 				"config-texture.xml",
 				"config-vertex.xml",
 				"config-shadowmaps.xml",
 				"config-shadowmapsvertex.xml",
 				"config-lightprobe.xml",
+				"config-render.xml",
 			}
 			for name in known {
 				cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
