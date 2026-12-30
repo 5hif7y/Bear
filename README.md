@@ -15,9 +15,11 @@ job interface** the editor used to talk to Beast:
 
 Bear is written in [Odin](https://odin-lang.org/).
 
-> **Status: specification only (v0.1).** There is no baker yet. This repository currently
-> contains the interface specification ([`docs/spec/`](docs/spec/README.md)) and a skeleton
-> executable that parses the command line and exits with a "not implemented" code.
+> **Status: working CPU baker & Beast job-interface adapter (v0.2-dev).** Bear includes a
+> multithreaded CPU Monte Carlo RNM baker, SAH BVH, texture/vertex shadow maps, 3-band SH
+> probes, `ufbx` FBX 2006.11 scene import, PNG/HDR material loading, TGA/DDS/PFM output, and
+> a drop-in `BEAST_ROOT` layout. See [`docs/spec/06-open-questions.md`](docs/spec/06-open-questions.md)
+> for the remaining host-format details to validate against a live editor.
 
 ## Why an interface specification first
 
@@ -44,8 +46,32 @@ The specification is written from observed **behaviour**, for interoperability. 
 
 ## Building
 
+First compile the bundled MIT `ufbx` static library (requires MSVC x64 Build Tools on Windows),
+then build Bear with Odin:
+
+```powershell
+.\scripts\build-ufbx.ps1
+odin build src/bear -out:bin/bear.exe -o:speed -vet -strict-style
 ```
-odin build src/bear -out:bin/bear.exe
+
+Run the test suite:
+
+```powershell
+odin test src/bear/baker -vet -strict-style
+odin test src/bear/beast -vet -strict-style
+```
+
+Bake the built-in synthetic Cornell box demo:
+
+```powershell
+.\bin\bear.exe --demo .\demo-out
+```
+
+Assemble a drop-in `BEAST_ROOT` directory (`thebeast-64.exe`, `thebeast.exe`, `.bat` launchers,
+`etc\template.xml`, `etc\shlighting.lua`):
+
+```powershell
+.\scripts\package-beast-root.ps1 -Dest .\dist-root
 ```
 
 ## Licence

@@ -135,6 +135,7 @@ Bake_Config :: struct {
 	texel_samples:   int, // supersampling per texel (1, 2, 4...)
 	ray_bias:        f32, // self-intersection epsilon
 	gutter_dilation: int, // dilation passes in texels around UV islands
+	threads:         int, // 0 = auto (all logical CPU cores), 1 = single-threaded
 	seed:            u64,
 }
 

@@ -269,3 +269,38 @@ test_sh3_uniform_sky_and_cornell_probe :: proc(t: ^testing.T) {
 	up_col := sh3_eval_irradiance(probes[0], {0, 0, 1})
 	testing.expectf(t, up_col.x > 0.1, "expected lit probe looking up toward ceiling light, got %v", up_col)
 }
+
+@(test)
+test_multithreaded_matches_singlethreaded :: proc(t: ^testing.T) {
+	scene := make_cornell_box_scene(16)
+	defer destroy_cornell_box_scene(&scene)
+
+	bvh := bvh_build(&scene)
+	defer bvh_destroy(&bvh)
+
+	cfg1 := default_bake_config()
+	cfg1.gi_samples = 16
+	cfg1.max_bounces = 2
+	cfg1.threads = 1
+
+	cfg4 := cfg1
+	cfg4.threads = 4
+
+	a1 := bake_atlases(&scene, &bvh, &cfg1)
+	defer {
+		for &a in a1 do atlas_output_destroy(&a)
+		delete(a1)
+	}
+	a4 := bake_atlases(&scene, &bvh, &cfg4)
+	defer {
+		for &a in a4 do atlas_output_destroy(&a)
+		delete(a4)
+	}
+
+	testing.expect_value(t, len(a1), len(a4))
+	for k in 0 ..< 4 {
+		for idx in 0 ..< a1[0].width * a1[0].height {
+			testing.expect_value(t, a1[0].pixels[k][idx], a4[0].pixels[k][idx])
+		}
+	}
+}

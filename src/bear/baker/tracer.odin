@@ -3,6 +3,9 @@ package baker
 
 import "core:math"
 import "core:math/linalg"
+import "core:os"
+import "core:strconv"
+import "core:thread"
 
 // Deterministic SplitMix64 PRNG (fast, zero allocations, reproducible per texel).
 RNG :: struct {
@@ -497,6 +500,19 @@ bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Out
 		defer delete(region_valid)
 
 		tri_n := len(comp.indices) / 3
+		Texel_Job :: struct {
+			idx: int,
+			px:  int,
+			py:  int,
+			pos: Vec3,
+			nrm: Vec3,
+			tan: Vec3,
+			bit: Vec3,
+		}
+		jobs: [dynamic]Texel_Job
+		defer delete(jobs)
+		reserve(&jobs, rw * rh)
+
 		for ti in 0 ..< tri_n {
 			v0 := comp.vertices[comp.indices[ti * 3 + 0]]
 			v1 := comp.vertices[comp.indices[ti * 3 + 1]]
@@ -514,6 +530,8 @@ bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Out
 
 			for py in min_y ..= max_y {
 				for px in min_x ..= max_x {
+					idx := py * rw + px
+					if region_valid[idx] do continue
 					p := Vec2{f32(px) + 0.5, f32(py) + 0.5}
 					w0, w1, w2, inside := barycentric_2d(p, uv0, uv1, uv2)
 					if !inside do continue
@@ -533,12 +551,101 @@ bake_atlases :: proc(scene: ^Scene, bvh: ^BVH, cfg: ^Bake_Config) -> []Atlas_Out
 						tan, bit = orthonormal_basis(nrm)
 					}
 
-					texel_seed := cfg.seed ~ (u64(c_idx + 1) * 0x9E37_79B9) ~ (u64(py * rw + px + 1) * 0xBF58_476D)
-					rng := rng_seed(texel_seed)
-					idx := py * rw + px
-					region_samples[idx] = bake_point_rnm(scene, bvh, pos, tan, bit, nrm, c_idx, comp.flags, cfg, &rng)
 					region_valid[idx] = true
+					append(&jobs, Texel_Job{idx = idx, px = px, py = py, pos = pos, nrm = nrm, tan = tan, bit = bit})
 				}
+			}
+		}
+
+		// Execute texel jobs across CPU worker threads (bit-exact deterministic per texel seed).
+		Worker_Ctx :: struct {
+			scene:          ^Scene,
+			bvh:            ^BVH,
+			cfg:            ^Bake_Config,
+			comp_idx:       int,
+			flags:          Render_Flags,
+			rw:             int,
+			jobs:           []Texel_Job,
+			region_samples: []RNM_Sample,
+			start:          int,
+			end:            int,
+		}
+
+		run_slice :: proc(ctx: ^Worker_Ctx) {
+			for ji in ctx.start ..< ctx.end {
+				j := ctx.jobs[ji]
+				texel_seed := ctx.cfg.seed ~ (u64(ctx.comp_idx + 1) * 0x9E37_79B9) ~ (u64(j.py * ctx.rw + j.px + 1) * 0xBF58_476D)
+				rng := rng_seed(texel_seed)
+				ctx.region_samples[j.idx] = bake_point_rnm(
+					ctx.scene,
+					ctx.bvh,
+					j.pos,
+					j.tan,
+					j.bit,
+					j.nrm,
+					ctx.comp_idx,
+					ctx.flags,
+					ctx.cfg,
+					&rng,
+				)
+			}
+		}
+
+		n_threads := cfg.threads
+		if n_threads <= 0 {
+			n_threads = 4
+			if env_n, ok_n := os.lookup_env("NUMBER_OF_PROCESSORS", context.temp_allocator); ok_n {
+				if parsed, pok := strconv.parse_int(env_n); pok && parsed > 0 {
+					n_threads = parsed
+				}
+			}
+		}
+		if n_threads < 1 do n_threads = 1
+		if n_threads > len(jobs) do n_threads = len(jobs)
+
+		if n_threads <= 1 || len(jobs) < 64 {
+			wctx := Worker_Ctx{
+				scene          = scene,
+				bvh            = bvh,
+				cfg            = cfg,
+				comp_idx       = c_idx,
+				flags          = comp.flags,
+				rw             = rw,
+				jobs           = jobs[:],
+				region_samples = region_samples,
+				start          = 0,
+				end            = len(jobs),
+			}
+			run_slice(&wctx)
+		} else {
+			ctxs := make([]Worker_Ctx, n_threads)
+			workers := make([]^thread.Thread, n_threads)
+			defer delete(ctxs)
+			defer delete(workers)
+
+			chunk := (len(jobs) + n_threads - 1) / n_threads
+			spawned := 0
+			for ti_w in 0 ..< n_threads {
+				s := ti_w * chunk
+				if s >= len(jobs) do break
+				e := min(len(jobs), s + chunk)
+				ctxs[ti_w] = Worker_Ctx{
+					scene          = scene,
+					bvh            = bvh,
+					cfg            = cfg,
+					comp_idx       = c_idx,
+					flags          = comp.flags,
+					rw             = rw,
+					jobs           = jobs[:],
+					region_samples = region_samples,
+					start          = s,
+					end            = e,
+				}
+				workers[ti_w] = thread.create_and_start_with_poly_data(&ctxs[ti_w], run_slice)
+				spawned += 1
+			}
+			for ti_w in 0 ..< spawned {
+				thread.destroy(workers[ti_w])
 			}
 		}
 
