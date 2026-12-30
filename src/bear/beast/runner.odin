@@ -309,10 +309,53 @@ assign_default_atlas_regions :: proc(comps: []baker.Mesh_Component, atlases: ^[d
 	}
 }
 
+// Resolves a relative file path across candidate directories in priority order.
+@(private = "file")
+resolve_existing_path :: proc(rel: string, dirs: []string) -> string {
+	if filepath.is_abs(rel) do return rel
+	for d in dirs {
+		if len(d) == 0 do continue
+		cand, _ := filepath.join({d, rel}, context.temp_allocator)
+		if os.exists(cand) do return cand
+	}
+	if len(dirs) > 0 && len(dirs[0]) > 0 {
+		fallback, _ := filepath.join({dirs[0], rel}, context.temp_allocator)
+		return fallback
+	}
+	return rel
+}
+
+// Enriches materials from `<dir>/materials` and optional `<root>/cache/<GUID>/materials` session caches.
+@(private = "file")
+enrich_materials_from_job :: proc(base_dir, files_dir, cfg_dir: string, materials: []baker.Material) {
+	cand_dirs := [3]string{base_dir, files_dir, cfg_dir}
+	for d in cand_dirs {
+		if len(d) == 0 do continue
+		mat_dir, _ := filepath.join({d, "materials"}, context.temp_allocator)
+		enrich_materials_from_dir(mat_dir, materials)
+	}
+	// Check host session cache layout: <base_dir>/cache/<GUID>/materials or <parent>/cache/<GUID>/materials
+	cache_roots := [2]string{base_dir, filepath.dir(base_dir)}
+	for root in cache_roots {
+		if len(root) == 0 do continue
+		cache_dir, _ := filepath.join({root, "cache"}, context.temp_allocator)
+		if !os.exists(cache_dir) do continue
+		if entries, err := os.read_all_directory_by_path(cache_dir, context.temp_allocator); err == nil {
+			for ent in entries {
+				if ent.type != .Directory do continue
+				mat_dir, _ := filepath.join({ent.fullpath, "materials"}, context.temp_allocator)
+				enrich_materials_from_dir(mat_dir, materials)
+			}
+		}
+	}
+}
+
 // Executes a Beast job directory from `config_xml_path` and writes outputs to `result_dir`.
 // When `use_dds` is true, texture lightmaps are written as DXT1 `.dds` (the host's default);
 // when false, uncompressed `.tga` is written instead.
-run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, use_dds := true) -> Job_Run_Result {
+// `files_xml_override`, if non-empty, specifies the explicit `files.xml` path passed by the host
+// (typically `<job_dir>\data\files.xml`).
+run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, use_dds := true, files_xml_override := "") -> Job_Run_Result {
 	cfg_bytes, cfg_err := os.read_entire_file(config_xml_path, context.allocator)
 	if cfg_err != nil {
 		return Job_Run_Result{error_msg = fmt.tprintf("failed to read config %q", config_xml_path), ok = false}
@@ -360,11 +403,23 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 		}
 	}
 
-	// Read files.xml to discover scene FBX files
-	files_xml_path, _ := filepath.join({base_dir, "files.xml"}, context.temp_allocator)
-	if !os.exists(files_xml_path) {
-		files_xml_path, _ = filepath.join({cfg_dir, "files.xml"}, context.temp_allocator)
+	// Read files.xml to discover scene FBX files.
+	// Host passes `<job_dir>\data\files.xml` explicitly; also probe `data\files.xml` and root `files.xml`.
+	files_xml_path := ""
+	if len(files_xml_override) > 0 && os.exists(files_xml_override) {
+		files_xml_path = files_xml_override
+	} else {
+		data_dir_base, _ := filepath.join({base_dir, "data"}, context.temp_allocator)
+		data_dir_cfg, _ := filepath.join({cfg_dir, "data"}, context.temp_allocator)
+		probe_dirs := [4]string{data_dir_base, base_dir, data_dir_cfg, cfg_dir}
+		cand := resolve_existing_path("files.xml", probe_dirs[:])
+		if os.exists(cand) {
+			files_xml_path = cand
+		}
 	}
+	files_dir := filepath.dir(files_xml_path) if len(files_xml_path) > 0 else ""
+	data_dir, _ := filepath.join({base_dir, "data"}, context.temp_allocator)
+	search_dirs := [4]string{files_dir, base_dir, data_dir, cfg_dir}
 
 	fbx_files: [dynamic]string
 	defer {
@@ -372,15 +427,18 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 		delete(fbx_files)
 	}
 
-	if fbytes, ferr := os.read_entire_file(files_xml_path, context.allocator); ferr == nil {
-		parsed := parse_files_xml(string(fbytes))
-		for f in parsed do append(&fbx_files, f)
-		delete(parsed)
-		delete(fbytes)
-	} else {
-		// Fallback to standard names if files.xml is absent
+	if len(files_xml_path) > 0 {
+		if fbytes, ferr := os.read_entire_file(files_xml_path, context.allocator); ferr == nil {
+			parsed := parse_files_xml(string(fbytes))
+			for f in parsed do append(&fbx_files, f)
+			delete(parsed)
+			delete(fbytes)
+		}
+	}
+	if len(fbx_files) == 0 {
+		// Fallback to standard names if files.xml is absent or empty
 		for name in ([2]string{"lights.fbx", "uedit.fbx"}) {
-			p, _ := filepath.join({base_dir, name}, context.temp_allocator)
+			p := resolve_existing_path(name, search_dirs[:])
 			if os.exists(p) do append(&fbx_files, strings.clone(name))
 		}
 	}
@@ -393,13 +451,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	defer fbx.loaded_scene_destroy(&ls)
 
 	for rel in fbx_files {
-		full := rel
-		if !filepath.is_abs(rel) {
-			full, _ = filepath.join({base_dir, rel}, context.temp_allocator)
-			if !os.exists(full) {
-				full, _ = filepath.join({cfg_dir, rel}, context.temp_allocator)
-			}
-		}
+		full := resolve_existing_path(rel, search_dirs[:])
 		if !os.exists(full) {
 			return Job_Run_Result{error_msg = fmt.tprintf("scene file not found: %s", full), ok = false}
 		}
@@ -412,9 +464,8 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	fmt.eprintfln("bear: loaded %d components, %d lights, %d atlases (enable_gi=%v, gi_samples=%d)",
 		len(ls.components), len(ls.lights), len(atlases), pc.bake.enable_gi, pc.bake.gi_samples)
 
-	// Enrich materials from PNGs if a materials/ folder exists
-	mat_dir, _ := filepath.join({base_dir, "materials"}, context.temp_allocator)
-	enrich_materials_from_dir(mat_dir, ls.materials[:])
+	// Enrich materials from PNGs in materials/ or host cache/<GUID>/materials/ folders
+	enrich_materials_from_job(base_dir, files_dir, cfg_dir, ls.materials[:])
 	defer free_enriched_materials(ls.materials[:])
 
 	// Apply diffuseBoost from GISettings
@@ -439,13 +490,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 	ibl_pixels: []baker.Vec3
 	defer delete(ibl_pixels)
 	if env.kind == .IBL && len(pc.ibl_image_file) > 0 {
-		ibl_path := pc.ibl_image_file
-		if !filepath.is_abs(ibl_path) {
-			ibl_path, _ = filepath.join({base_dir, pc.ibl_image_file}, context.temp_allocator)
-			if !os.exists(ibl_path) {
-				ibl_path, _ = filepath.join({cfg_dir, pc.ibl_image_file}, context.temp_allocator)
-			}
-		}
+		ibl_path := resolve_existing_path(pc.ibl_image_file, search_dirs[:])
 		if os.exists(ibl_path) {
 			lower_ibl := strings.to_lower(ibl_path, context.temp_allocator)
 			if strings.has_suffix(lower_ibl, ".hdr") {
@@ -487,10 +532,7 @@ run_job :: proc(config_xml_path: string, job_dir: string, result_dir: string, us
 		}
 		written := 0
 		for inp, idx in inputs {
-			in_path := inp
-			if !filepath.is_abs(in_path) {
-				in_path, _ = filepath.join({base_dir, inp}, context.temp_allocator)
-			}
+			in_path := resolve_existing_path(inp, search_dirs[:])
 			dbytes, derr := os.read_entire_file(in_path, context.allocator)
 			if derr != nil do continue
 			dc := parse_dough_xml(string(dbytes))

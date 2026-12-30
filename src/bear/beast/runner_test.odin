@@ -288,3 +288,37 @@ test_surface_transfer_uv_and_ibl_sampling :: proc(t: ^testing.T) {
 	testing.expect(t, top.x + top.y + top.z > 0.5, "IBL zenith should be lit")
 	testing.expect(t, bot.x + bot.y + bot.z > 0.5, "IBL nadir should be lit")
 }
+
+@(test)
+test_host_data_files_xml_layout :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir, _ := filepath.join({tmp_root, "bear_data_files_layout_test"}, context.temp_allocator)
+	data_dir, _ := filepath.join({tmp_dir, "data"}, context.temp_allocator)
+	res_dir, _ := filepath.join({tmp_dir, "result"}, context.temp_allocator)
+	os.make_directory_all(data_dir)
+	os.make_directory_all(res_dir)
+	defer os.remove_all(tmp_dir)
+
+	write_f :: proc(dir, name, content: string) -> bool {
+		p, _ := filepath.join({dir, name}, context.temp_allocator)
+		return os.write_entire_file(p, transmute([]u8)content) == nil
+	}
+
+	// Host layout: FBX and files.xml live inside <job_dir>/data/, config-texture.xml in <job_dir>/
+	testing.expect(t, write_f(data_dir, "uedit.fbx", SAMPLE_UEDIT_FBX), "write data/uedit.fbx")
+	testing.expect(t, write_f(data_dir, "lights.fbx", SAMPLE_LIGHTS_FBX), "write data/lights.fbx")
+	testing.expect(t, write_f(data_dir, "files.xml", `<inputspecification version="1"><filelist><file>lights.fbx</file><file>uedit.fbx</file></filelist></inputspecification>`), "write data/files.xml")
+	testing.expect(t, write_f(tmp_dir, "config-texture.xml", `<ILConfig><GISettings><enableGI>false</enableGI></GISettings><textures><texture><name>datamap.LightMapTexture2D_0</name><textureresolution><width>16</width><height>16</height></textureresolution></texture></textures></ILConfig>`), "write config-texture.xml")
+
+	cfg_path, _ := filepath.join({tmp_dir, "config-texture.xml"}, context.temp_allocator)
+	files_path, _ := filepath.join({data_dir, "files.xml"}, context.temp_allocator)
+
+	// Test both explicit override (host arg 4) and auto-discovery of data/files.xml
+	r1 := run_job(cfg_path, tmp_dir, res_dir, true, files_path)
+	testing.expectf(t, r1.ok, "run_job with explicit data/files.xml failed: %s", r1.error_msg)
+	testing.expect_value(t, r1.atlases_written, 1)
+
+	r2 := run_job(cfg_path, tmp_dir, res_dir, true)
+	testing.expectf(t, r2.ok, "run_job with auto-discovered data/files.xml failed: %s", r2.error_msg)
+	testing.expect_value(t, r2.atlases_written, 1)
+}

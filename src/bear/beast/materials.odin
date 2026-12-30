@@ -58,18 +58,22 @@ enrich_materials_from_dir :: proc(materials_dir: string, materials: []baker.Mate
 	fallback_diff, has_fallback := load_png_average_linear(fallback_path)
 
 	for &m in materials {
-		diff_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_diffuse.png", m.name)}, context.temp_allocator)
-		if tex, avg, ok := load_png_linear_texture(diff_path); ok {
-			m.diffuse = avg
-			m.diffuse_map = tex
-		} else if has_fallback {
-			m.diffuse = fallback_diff
+		if len(m.diffuse_map.pixels) == 0 {
+			diff_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_diffuse.png", m.name)}, context.temp_allocator)
+			if tex, avg, ok := load_png_linear_texture(diff_path); ok {
+				m.diffuse = avg
+				m.diffuse_map = tex
+			} else if has_fallback {
+				m.diffuse = fallback_diff
+			}
 		}
 
-		emis_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_emissive.png", m.name)}, context.temp_allocator)
-		if tex, avg, ok := load_png_linear_texture(emis_path); ok {
-			m.emissive = avg
-			m.emissive_map = tex
+		if len(m.emissive_map.pixels) == 0 {
+			emis_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_emissive.png", m.name)}, context.temp_allocator)
+			if tex, avg, ok := load_png_linear_texture(emis_path); ok {
+				m.emissive = avg
+				m.emissive_map = tex
+			}
 		}
 
 		trans_path, _ := filepath.join({materials_dir, fmt.tprintf("%s_transparency.png", m.name)}, context.temp_allocator)

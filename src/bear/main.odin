@@ -156,6 +156,7 @@ main :: proc() {
 	// Collect config files to execute: either a single explicit config-*.xml, or all
 	// config-*.xml files present in job_dir when invoked with files.xml (real host flow).
 	configs: [dynamic]string
+	explicit_files_xml := ""
 
 	xml_base := strings.to_lower(filepath.base(inv.resolved.config_xml), context.temp_allocator)
 	if len(inv.resolved.config_xml) > 0 && xml_base != "files.xml" {
@@ -164,18 +165,23 @@ main :: proc() {
 			os.exit(exit_code(.Missing_Input))
 		}
 		append(&configs, inv.resolved.config_xml)
-	} else if len(job_dir) > 0 {
-		known := [5]string{
-			"config-texture.xml",
-			"config-vertex.xml",
-			"config-shadowmaps.xml",
-			"config-shadowmapsvertex.xml",
-			"config-lightprobe.xml",
+	} else {
+		if xml_base == "files.xml" {
+			explicit_files_xml = inv.resolved.config_xml
 		}
-		for name in known {
-			cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
-			if os.exists(cand) {
-				append(&configs, cand)
+		if len(job_dir) > 0 {
+			known := [5]string{
+				"config-texture.xml",
+				"config-vertex.xml",
+				"config-shadowmaps.xml",
+				"config-shadowmapsvertex.xml",
+				"config-lightprobe.xml",
+			}
+			for name in known {
+				cand, _ := filepath.join({job_dir, name}, context.temp_allocator)
+				if os.exists(cand) {
+					append(&configs, cand)
+				}
 			}
 		}
 	}
@@ -187,7 +193,7 @@ main :: proc() {
 
 	total_written := 0
 	for cfg_path in configs {
-		res := beast.run_job(cfg_path, job_dir, result_dir, inv.use_dds)
+		res := beast.run_job(cfg_path, job_dir, result_dir, inv.use_dds, explicit_files_xml)
 		if !res.ok {
 			fmt.eprintfln("bear: job failed (%s): %s", cfg_path, res.error_msg)
 			os.exit(exit_code(.Missing_Input))
