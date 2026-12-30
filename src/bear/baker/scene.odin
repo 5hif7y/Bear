@@ -98,15 +98,17 @@ Atlas_Region :: struct {
 }
 
 Mesh_Component :: struct {
-	name:           string,
-	vertices:       []Vertex,
-	indices:        []u32, // triangle list (len % 3 == 0)
-	material_index: int,
-	flags:          Render_Flags,
-	atlas_region:   Atlas_Region,
-	uv_bias:        Vec2, // optional SurfaceTransferTarget UVBias
-	uv_scale:       Vec2, // optional SurfaceTransferTarget UVScale ({0,0} treated as {1,1})
-	bake_vertex:    bool,
+	name:                 string,
+	vertices:             []Vertex,
+	indices:              []u32, // triangle list (len % 3 == 0)
+	material_index:       int,
+	flags:                Render_Flags,
+	atlas_region:         Atlas_Region,
+	uv_bias:              Vec2, // optional SurfaceTransferTarget UVBias
+	uv_scale:             Vec2, // optional SurfaceTransferTarget UVScale ({0,0} treated as {1,1})
+	light_links:          []string, // Beast lightLinks (light GUIDs/names)
+	light_link_inclusive: bool,     // Beast lightLinkModeInclusive
+	bake_vertex:          bool,
 }
 
 Light_Kind :: enum {

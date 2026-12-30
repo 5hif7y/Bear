@@ -23,11 +23,13 @@ typedef struct Bear_Fbx_Mesh {
 	const char *name;
 	const char *material_name;
 	const char *render_stats; // comma-separated Beast render flags if present
+	const char *light_links;  // comma/space-separated light GUIDs/names if present
 	Bear_Fbx_Vertex *vertices;
 	uint32_t vertex_count;
 	uint32_t *indices;
 	uint32_t index_count;
 	uint32_t flags_mask; // bitmask matching baker.Render_Flag
+	int32_t light_link_inclusive;
 } Bear_Fbx_Mesh;
 
 typedef struct Bear_Fbx_Material {

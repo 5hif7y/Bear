@@ -22,14 +22,16 @@ C_Vertex :: struct {
 }
 
 C_Mesh :: struct {
-	name:          cstring,
-	material_name: cstring,
-	render_stats:  cstring,
-	vertices:      [^]C_Vertex,
-	vertex_count:  u32,
-	indices:       [^]u32,
-	index_count:   u32,
-	flags_mask:    u32,
+	name:                 cstring,
+	material_name:        cstring,
+	render_stats:         cstring,
+	light_links:          cstring,
+	vertices:             [^]C_Vertex,
+	vertex_count:         u32,
+	indices:              [^]u32,
+	index_count:          u32,
+	flags_mask:           u32,
+	light_link_inclusive: i32,
 }
 
 C_Material :: struct {
@@ -98,6 +100,8 @@ loaded_scene_destroy :: proc(ls: ^Loaded_Scene) {
 		delete(comp.name)
 		delete(comp.vertices)
 		delete(comp.indices)
+		for s in comp.light_links do delete(s)
+		delete(comp.light_links)
 	}
 	delete(ls.components)
 	for l in ls.lights do delete(l.guid)
@@ -171,12 +175,35 @@ load_into_scene :: proc(path: string, ls: ^Loaded_Scene) -> (err_msg: string, ok
 			indices[ii] = cm.indices[ii]
 		}
 
+		// Parse comma/semicolon/whitespace-separated lightLinks
+		links_dyn: [dynamic]string
+		raw_links := string(cm.light_links)
+		if len(raw_links) > 0 {
+			tok_start := -1
+			for bi in 0 ..= len(raw_links) {
+				is_sep := bi == len(raw_links) ||
+					raw_links[bi] == ',' || raw_links[bi] == ';' ||
+					raw_links[bi] == ' ' || raw_links[bi] == '\t' ||
+					raw_links[bi] == '\r' || raw_links[bi] == '\n'
+				if is_sep {
+					if tok_start >= 0 {
+						append(&links_dyn, strings.clone(raw_links[tok_start:bi]))
+						tok_start = -1
+					}
+				} else if tok_start < 0 {
+					tok_start = bi
+				}
+			}
+		}
+
 		append(&ls.components, baker.Mesh_Component{
-			name           = strings.clone(string(cm.name)),
-			vertices       = verts,
-			indices        = indices,
-			material_index = mat_idx,
-			flags          = transmute(baker.Render_Flags)cm.flags_mask,
+			name                 = strings.clone(string(cm.name)),
+			vertices             = verts,
+			indices              = indices,
+			material_index       = mat_idx,
+			flags                = transmute(baker.Render_Flags)cm.flags_mask,
+			light_links          = links_dyn[:],
+			light_link_inclusive = cm.light_link_inclusive != 0,
 		})
 	}
 

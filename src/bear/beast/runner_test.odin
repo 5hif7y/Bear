@@ -322,3 +322,61 @@ test_host_data_files_xml_layout :: proc(t: ^testing.T) {
 	testing.expectf(t, r2.ok, "run_job with auto-discovered data/files.xml failed: %s", r2.error_msg)
 	testing.expect_value(t, r2.atlases_written, 1)
 }
+
+@(test)
+test_fbx_light_channels_inclusive_and_exclusive :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir, _ := filepath.join({tmp_root, "bear_light_links_test"}, context.temp_allocator)
+	os.make_directory_all(tmp_dir)
+	defer os.remove_all(tmp_dir)
+
+	ll_fbx :: `; FBX 6.1.0 project file
+FBXHeaderExtension:  {
+    FBXHeaderVersion: 1003
+    FBXVersion: 6100
+}
+Objects:  {
+    Model: "Model::InclQuad", "Mesh" {
+        Version: 232
+        Properties60:  {
+            Property: "lightLinks", "KString", "U", "LightA"
+            Property: "lightLinkModeInclusive", "bool", "U", 1
+        }
+        Vertices: -1,-1,0, 1,-1,0, 1,1,0, -1,1,0
+        PolygonVertexIndex: 0,1,2,-4
+    }
+    Model: "Model::ExclQuad", "Mesh" {
+        Version: 232
+        Properties60:  {
+            Property: "lightLinks", "KString", "U", "LightA"
+            Property: "lightLinkModeInclusive", "bool", "U", 0
+        }
+        Vertices: -1,-1,0, 1,-1,0, 1,1,0, -1,1,0
+        PolygonVertexIndex: 0,1,2,-4
+    }
+}
+Connections:  {
+    Connect: "OO", "Model::InclQuad", "Model::Scene"
+    Connect: "OO", "Model::ExclQuad", "Model::Scene"
+}
+`
+	p, _ := filepath.join({tmp_dir, "links.fbx"}, context.temp_allocator)
+	testing.expect(t, os.write_entire_file(p, transmute([]u8)string(ll_fbx)) == nil, "write links.fbx")
+
+	ls: fbx.Loaded_Scene
+	defer fbx.loaded_scene_destroy(&ls)
+	emsg, ok := fbx.load_into_scene(p, &ls)
+	testing.expectf(t, ok, "load_into_scene failed: %s", emsg)
+	testing.expect_value(t, len(ls.components), 2)
+
+	light_a := baker.Light{guid = "LightA"}
+	light_b := baker.Light{guid = "LightB"}
+	scene := baker.Scene{components = ls.components[:]}
+
+	// InclQuad (idx 0): inclusive "LightA" -> accepts LightA, rejects LightB
+	testing.expect(t, baker.light_affects_component(&scene, 0, &light_a), "inclusive accepts LightA")
+	testing.expect(t, !baker.light_affects_component(&scene, 0, &light_b), "inclusive rejects LightB")
+	// ExclQuad (idx 1): exclusive "LightA" -> rejects LightA, accepts LightB
+	testing.expect(t, !baker.light_affects_component(&scene, 1, &light_a), "exclusive rejects LightA")
+	testing.expect(t, baker.light_affects_component(&scene, 1, &light_b), "exclusive accepts LightB")
+}

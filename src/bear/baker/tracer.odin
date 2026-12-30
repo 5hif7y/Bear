@@ -114,6 +114,21 @@ spot_cone_attenuation :: proc(light: ^Light, light_to_point: Vec3) -> f32 {
 	return math.pow(t, exp)
 }
 
+// Evaluates Beast light channel linking (`lightLinks` + `lightLinkModeInclusive`).
+light_affects_component :: proc(scene: ^Scene, comp_idx: int, light: ^Light) -> bool {
+	if comp_idx < 0 || comp_idx >= len(scene.components) do return true
+	comp := &scene.components[comp_idx]
+	if !comp.light_link_inclusive && len(comp.light_links) == 0 do return true
+	found := false
+	for link in comp.light_links {
+		if link == light.guid {
+			found = true
+			break
+		}
+	}
+	return found if comp.light_link_inclusive else !found
+}
+
 // Evaluates direct lighting at a surface point into an RNM_Sample (for the primary bake point).
 eval_direct_rnm :: proc(
 	scene: ^Scene,
@@ -128,6 +143,7 @@ eval_direct_rnm :: proc(
 	origin := pos + n_vec * cfg.ray_bias
 
 	for &light in scene.lights {
+		if !light_affects_component(scene, comp_idx, &light) do continue
 		scale := light.direct_scale if light.direct_scale > 0.0 else 1.0
 		base_col := light.color * light.intensity * scale
 		if base_col.x <= 0 && base_col.y <= 0 && base_col.z <= 0 do continue
@@ -237,6 +253,7 @@ eval_direct_bounce :: proc(
 	total: Vec3
 
 	for &light in scene.lights {
+		if !light_affects_component(scene, comp_idx, &light) do continue
 		scale := light.indirect_scale if light.indirect_scale > 0.0 else 1.0
 		base_col := light.color * light.intensity * scale
 		if base_col.x <= 0 && base_col.y <= 0 && base_col.z <= 0 do continue

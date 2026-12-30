@@ -180,6 +180,11 @@ Bear_Fbx_Scene *bear_fbx_load_file(const char *path) {
 			bm->render_stats = bear_strdup(rs_str);
 			bm->flags_mask = parse_render_flags(&node->props, rs_str);
 
+			ufbx_prop *ll_prop = ufbx_find_prop(&node->props, "lightLinks");
+			const char *ll_str = (ll_prop && ll_prop->type == UFBX_PROP_STRING) ? ll_prop->value_str.data : "";
+			bm->light_links = bear_strdup(ll_str);
+			bm->light_link_inclusive = prop_bool(&node->props, "lightLinkModeInclusive", 0);
+
 			// Total triangle indices needed
 			uint32_t total_tris = (uint32_t)mesh->num_triangles;
 			if (total_tris == 0) continue;
@@ -332,6 +337,7 @@ void bear_fbx_free(Bear_Fbx_Scene *scene) {
 		free((void *)scene->meshes[i].name);
 		free((void *)scene->meshes[i].material_name);
 		free((void *)scene->meshes[i].render_stats);
+		free((void *)scene->meshes[i].light_links);
 		free(scene->meshes[i].vertices);
 		free(scene->meshes[i].indices);
 	}
