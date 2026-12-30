@@ -174,27 +174,35 @@ Scene :: struct {
 }
 
 Bake_Config :: struct {
-	enable_gi:       bool,
-	gi_samples:      int, // hemisphere samples per texel / vertex
-	max_bounces:     int, // indirect bounces (1..8)
-	shadow_samples:  int, // default direct-light shadow rays per light
-	texel_samples:   int, // supersampling per texel (1, 2, 4...)
-	ray_bias:        f32, // self-intersection epsilon
-	gutter_dilation: int, // dilation passes in texels around UV islands
-	threads:         int, // 0 = auto (all logical CPU cores), 1 = single-threaded
-	seed:            u64,
+	enable_gi:            bool,
+	gi_samples:           int, // hemisphere samples per texel / vertex
+	max_bounces:          int, // indirect bounces (1..8)
+	shadow_samples:       int, // default direct-light shadow rays per light
+	texel_samples:        int, // supersampling per texel (1, 2, 4...)
+	ray_bias:             f32, // self-intersection epsilon
+	gutter_dilation:      int, // dilation passes in texels around UV islands
+	primary_intensity:    f32, // GISettings primaryIntensity (default 1.0)
+	secondary_intensity:  f32, // GISettings secondaryIntensity (default 1.0)
+	primary_saturation:   f32, // GISettings primarySaturation (default 1.0)
+	secondary_saturation: f32, // GISettings secondarySaturation (default 1.0)
+	threads:              int, // 0 = auto (all logical CPU cores), 1 = single-threaded
+	seed:                 u64,
 }
 
 default_bake_config :: proc() -> Bake_Config {
 	return Bake_Config{
-		enable_gi       = true,
-		gi_samples      = 64,
-		max_bounces     = 3,
-		shadow_samples  = 4,
-		texel_samples   = 1,
-		ray_bias        = 1e-3,
-		gutter_dilation = 4,
-		seed            = 0xBEA2_2026_0001,
+		enable_gi            = true,
+		gi_samples           = 64,
+		max_bounces          = 3,
+		shadow_samples       = 4,
+		texel_samples        = 1,
+		ray_bias             = 1e-3,
+		gutter_dilation      = 4,
+		primary_intensity    = 1.0,
+		secondary_intensity  = 1.0,
+		primary_saturation   = 1.0,
+		secondary_saturation = 1.0,
+		seed                 = 0xBEA2_2026_0001,
 	}
 }
 

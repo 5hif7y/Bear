@@ -8,6 +8,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import win32 "core:sys/windows"
 
 VERSION :: "0.2.0-dev"
 
@@ -122,6 +123,27 @@ run_demo_bake :: proc(out_dir: string) -> Error {
 	return .None
 }
 
+when ODIN_OS == .Windows {
+	foreign import kernel32 "system:Kernel32.lib"
+	@(default_calling_convention = "system")
+	foreign kernel32 {
+		SetPriorityClass :: proc(hProcess: win32.HANDLE, dwPriorityClass: win32.DWORD) -> win32.BOOL ---
+	}
+}
+
+@(private = "file")
+apply_process_priority :: proc(p: Priority) {
+	when ODIN_OS == .Windows {
+		cls: win32.DWORD = win32.NORMAL_PRIORITY_CLASS
+		switch p {
+		case .Low:    cls = win32.BELOW_NORMAL_PRIORITY_CLASS
+		case .Normal: cls = win32.NORMAL_PRIORITY_CLASS
+		case .High:   cls = win32.ABOVE_NORMAL_PRIORITY_CLASS
+		}
+		SetPriorityClass(win32.GetCurrentProcess(), cls)
+	}
+}
+
 main :: proc() {
 	args := os.args[1:]
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
@@ -139,6 +161,8 @@ main :: proc() {
 		fmt.eprintln("      or: bear --demo <output_dir>")
 		os.exit(exit_code(.Bad_Arguments))
 	}
+
+	apply_process_priority(inv.priority)
 
 	fmt.eprintfln("bear %s: received job xml=%q exe=%q priority=%v use_dds=%v",
 		VERSION, inv.resolved.config_xml, inv.resolved.renderer_exe, inv.priority, inv.use_dds)

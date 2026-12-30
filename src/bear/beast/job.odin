@@ -187,6 +187,18 @@ parse_config_xml :: proc(xml_text: string, allocator := context.allocator) -> Pa
 	if v, ok := extract_xml_tag_first(xml_text, "diffuseBoost"); ok {
 		if f, fok := strconv.parse_f32(v); fok && f > 0 do pc.diffuse_boost = f
 	}
+	if v, ok := extract_xml_tag_first(xml_text, "primaryIntensity"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.primary_intensity = f
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "secondaryIntensity"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.secondary_intensity = f
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "primarySaturation"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.primary_saturation = f
+	}
+	if v, ok := extract_xml_tag_first(xml_text, "secondarySaturation"); ok {
+		if f, fok := strconv.parse_f32(v); fok && f >= 0 do pc.bake.secondary_saturation = f
+	}
 
 	if v, ok := extract_xml_tag_first(xml_text, "giEnvironment"); ok {
 		if strings.equal_fold(v, "SkyLight") {

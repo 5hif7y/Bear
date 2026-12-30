@@ -315,6 +315,17 @@ eval_direct_bounce :: proc(
 	return total
 }
 
+// Adjusts linear RGB colour saturation around Rec.709 luminance.
+apply_saturation :: proc(c: Vec3, sat: f32) -> Vec3 {
+	if sat == 1.0 do return c
+	luma := c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722
+	return {
+		max(0.0, luma + (c.x - luma) * sat),
+		max(0.0, luma + (c.y - luma) * sat),
+		max(0.0, luma + (c.z - luma) * sat),
+	}
+}
+
 // Traces an indirect GI path starting from `ray` and returns incoming radiance L.
 @(private = "file")
 trace_indirect_radiance :: proc(
@@ -330,10 +341,19 @@ trace_indirect_radiance :: proc(
 	radiance := Vec3{0, 0, 0}
 	ignore_comp := start_comp_idx
 
+	p_int := cfg.primary_intensity if cfg.primary_intensity > 0.0 else 1.0
+	s_int := cfg.secondary_intensity if cfg.secondary_intensity > 0.0 else 1.0
+	p_sat := cfg.primary_saturation if cfg.primary_saturation >= 0.0 else 1.0
+	s_sat := cfg.secondary_saturation if cfg.secondary_saturation >= 0.0 else 1.0
+
 	for bounce in 0 ..< cfg.max_bounces {
+		b_int := p_int if bounce == 0 else s_int
+		b_sat := p_sat if bounce == 0 else s_sat
+
 		hit, ok := bvh_intersect_closest(bvh, ray, cfg.ray_bias, math.INF_F32, .GI_Bounce, ignore_comp)
 		if !ok {
-			radiance += throughput * eval_environment(scene.environment, ray.dir)
+			env_c := apply_saturation(eval_environment(scene.environment, ray.dir), b_sat) * b_int
+			radiance += throughput * env_c
 			break
 		}
 
@@ -345,7 +365,7 @@ trace_indirect_radiance :: proc(
 
 		// Emissive contribution (per-texel emissive map if available, else scalar fallback)
 		emis := sample_texture_bilinear(mat.emissive_map, hit.tex_uv) if len(mat.emissive_map.pixels) > 0 else mat.emissive
-		radiance += throughput * emis * mat.emissive_gi_scale
+		radiance += throughput * apply_saturation(emis * mat.emissive_gi_scale, b_sat) * b_int
 
 		// Orient normal toward incoming ray
 		n := hit.normal
@@ -357,7 +377,7 @@ trace_indirect_radiance :: proc(
 		diff := sample_texture_bilinear(mat.diffuse_map, hit.tex_uv) if len(mat.diffuse_map.pixels) > 0 else mat.diffuse
 		albedo := diff * mat.diffuse_gi_boost
 		direct := eval_direct_bounce(scene, bvh, hit.position, n, hit.component_idx, cfg, rng)
-		radiance += throughput * albedo * direct
+		radiance += throughput * apply_saturation(albedo * direct, b_sat) * b_int
 
 		// Prepare next bounce
 		throughput *= albedo

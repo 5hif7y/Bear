@@ -380,3 +380,26 @@ Connections:  {
 	testing.expect(t, !baker.light_affects_component(&scene, 1, &light_a), "exclusive rejects LightA")
 	testing.expect(t, baker.light_affects_component(&scene, 1, &light_b), "exclusive accepts LightB")
 }
+
+@(test)
+test_gi_settings_intensity_and_saturation :: proc(t: ^testing.T) {
+	xml := `<ILConfig><GISettings>
+  <enableGI>true</enableGI>
+  <primaryIntensity>1.5</primaryIntensity>
+  <secondaryIntensity>0.75</secondaryIntensity>
+  <primarySaturation>0.5</primarySaturation>
+  <secondarySaturation>0.0</secondarySaturation>
+</GISettings></ILConfig>`
+
+	pc := parse_config_xml(xml)
+	defer parsed_config_destroy(&pc)
+
+	testing.expect(t, abs(pc.bake.primary_intensity - 1.5) < 1e-6, "primaryIntensity")
+	testing.expect(t, abs(pc.bake.secondary_intensity - 0.75) < 1e-6, "secondaryIntensity")
+	testing.expect(t, abs(pc.bake.primary_saturation - 0.5) < 1e-6, "primarySaturation")
+	testing.expect(t, abs(pc.bake.secondary_saturation - 0.0) < 1e-6, "secondarySaturation")
+
+	// Saturation 0.0 should desaturate pure red to Rec.709 luminance (0.2126)
+	gray := baker.apply_saturation({1, 0, 0}, 0.0)
+	testing.expect(t, abs(gray.x - 0.2126) < 1e-4 && abs(gray.y - 0.2126) < 1e-4 && abs(gray.z - 0.2126) < 1e-4, "desaturated red")
+}
