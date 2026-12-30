@@ -1,6 +1,8 @@
 package beast
 
 import "../baker"
+import "core:os"
+import "core:path/filepath"
 import "core:testing"
 
 @(test)
@@ -163,4 +165,39 @@ test_parse_texture_splits_regions :: proc(t: ^testing.T) {
 	testing.expect_value(t, splits[0].y0, 8)
 	testing.expect_value(t, splits[0].x1, 36)
 	testing.expect_value(t, splits[0].y1, 40)
+}
+
+@(test)
+test_point_cloud_bin_roundtrip :: proc(t: ^testing.T) {
+	tmp_root, _ := os.temp_dir(context.temp_allocator)
+	pc_path, _ := filepath.join({tmp_root, "bear_il_pc_roundtrip.pc"}, context.temp_allocator)
+	defer os.remove(pc_path)
+
+	v0 := [12]f32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2}
+	v1 := [12]f32{2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7, 2.8, 2.9, 3.0, 3.1, 3.2}
+	recs := [2]Point_Cloud_Record{
+		{index = 42, position = {10, 20, 30}, normal = {0, 0, 1}, floats = v0[:]},
+		{index = 99, position = {100, 200, 300}, normal = {0, 1, 0}, floats = v1[:]},
+	}
+
+	testing.expect(t, write_point_cloud_bin(pc_path, 12, recs[:]), "write_point_cloud_bin failed")
+
+	raw, err := os.read_entire_file(pc_path, context.temp_allocator)
+	testing.expect(t, err == nil, "read back .pc")
+	// 176 header + 40 attribute + 2 * (32 + 12*4) = 216 + 160 = 376 bytes
+	testing.expect_value(t, len(raw), 376)
+
+	pc, ok := read_point_cloud_bin(raw)
+	defer parsed_point_cloud_destroy(&pc)
+	testing.expect(t, ok, "read_point_cloud_bin failed")
+	testing.expect_value(t, pc.version, u32(1))
+	testing.expect_value(t, pc.point_type, u32(7))
+	testing.expect_value(t, pc.floats_per_point, u32(12))
+	testing.expect_value(t, len(pc.records), 2)
+	testing.expect_value(t, pc.records[0].index, u32(42))
+	testing.expect(t, abs(pc.records[0].position.y - 20.0) < 1e-6, "p0.y")
+	testing.expect(t, abs(pc.records[0].normal.z - 1.0) < 1e-6, "n0.z")
+	testing.expect(t, abs(pc.records[0].floats[11] - 1.2) < 1e-6, "v0[11]")
+	testing.expect_value(t, pc.records[1].index, u32(99))
+	testing.expect(t, abs(pc.records[1].floats[0] - 2.1) < 1e-6, "v1[0]")
 }

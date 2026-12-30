@@ -59,7 +59,32 @@ shadow factor.
 - **[O]** The host checks that the data per point matches the number of RNM coefficients it
   needs, and maps each point to a mesh vertex by its `index`, per LOD.
 - **[O]** Vertex shadow results are matched to their light by GUID.
-- **[?]** The binary layout of `.pc`; see [06](06-open-questions.md).
+- **[O]** Binary `.pc` wire layout (all integers and IEEE-754 floats are little-endian), verified
+  by feeding synthetic files to the redistributed point-cloud reader and querying them back:
+  1. **Fixed header (176 bytes, offsets `0..175`):**
+     - `0..3` (`u32`): format version, `1` (`0` triggers a version-mismatch warning; `>= 2` is
+       rejected as invalid).
+     - `4..67` (`char[64]`): NUL-terminated ASCII signature `"IL Point Cloud\0"`, zero-padded to
+       64 bytes.
+     - `68..71` (`u32`): point sample type, `7` (`floatArrayPoint`, the only type accepted by the
+       reader).
+     - `72..163` (`92` bytes): reserved / description bytes (zero-filled).
+     - `164..167` (`u32`): `numPoints` — number of point records following the attribute table.
+     - `168..171` (`u32`): `pointSize` — exact byte size of each point record (`32 + 4 * valueCount`).
+     - `172..175` (`u32`): `attributeCount` — number of 40-byte attribute entries immediately
+       following the fixed header (`1` for float-array clouds).
+  2. **Attribute table (`attributeCount × 40` bytes, starting at offset `176`):**
+     - `+0..+35` (`char[36]`): NUL-terminated ASCII attribute name (zero-padded); float-array
+       clouds declare `"values"`.
+     - `+36..+39` (`u32`): `valueCount` — number of `f32` values per point (e.g. `12` for 4 RGB
+       RNM coefficients, `27` for 9 RGB 3-band SH coefficients, `1` for vertex shadow maps).
+  3. **Point records (`numPoints × pointSize` bytes, starting at offset `176 + attributeCount * 40`):**
+     - `+0..+11` (`f32[3]`): `position` `(x, y, z)`.
+     - `+12..+15` (`u32`): `index` (mesh vertex index or probe index).
+     - `+16..+27` (`f32[3]`): `normal` `(nx, ny, nz)`.
+     - `+28..+31` (`u32`): `size` — number of floats in this point's payload (must equal
+       `valueCount` so the bytes read match `pointSize`).
+     - `+32..+32+4*size-1` (`f32[size]`): float payload (`values`).
 
 ## 4.4 Probe volumes
 

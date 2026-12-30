@@ -5,7 +5,7 @@ Ordered by how much they block a working Bear.
 | # | question | blocks | how to resolve |
 | --- | --- | --- | --- |
 | 1 | **No host to test against.** The only host studied (a 2011 UE3 game editor) does not currently start. | end-to-end validation | find another UE3 build with a working Beast integration; or write a minimal *host emulator* that produces a job directory from our own scenes and checks Bear's outputs against the spec |
-| 2 | Binary layout of `.pc` point clouds | vertex lightmaps, vertex shadow maps, probes | study the behaviour of the freely redistributed point-cloud DLL that ships with host editors: write files with it, read them back, and document the layout by observation |
+| 2 | ~~Binary layout of `.pc` point clouds~~ **Resolved** by behavioral testing against the redistributed point-cloud reader: v1 `"IL Point Cloud"` 176-byte header, 40-byte `"values"` attribute entry, and `32 + 4*N`-byte records (`position`, `index`, `normal`, `size`, `values[N]`) ([04](04-job-output.md) §4.3) | — | — |
 | 3 | Order of the command-line arguments a–d | invocation | confirm from the host's behaviour; until then, Bear can identify each argument by content (a directory, an `.xml`, an `.exe` name) |
 | 4 | Required content of `etc\template.xml` | every job | the host only edits sections it knows. Bear's template can be minimal, but which root element and which sections the host *requires* to exist is unknown |
 | 5 | Structure and arithmetic of the `_tpRnm.xml` normalisation file | texture lightmaps | needs a real sample, or the host's import arithmetic observed with controlled inputs |
