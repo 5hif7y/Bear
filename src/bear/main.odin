@@ -155,9 +155,15 @@ main :: proc() {
 		os.exit(exit_code(err))
 	}
 
+	distributed := false
+	if len(args) >= 1 && args[0] == "--distributed" {
+		distributed = true
+		args = args[1:]
+	}
+
 	inv, ok := parse_invocation(args)
 	if !ok {
-		fmt.eprintln("bear: expected 6 arguments: <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
+		fmt.eprintln("bear: expected 6 arguments: [--distributed] <job_dir> <bin_dir> <exe> <l|n|h> <files.xml|config.xml> <true|false>")
 		fmt.eprintln("      or: bear --demo <output_dir>")
 		os.exit(exit_code(.Bad_Arguments))
 	}
@@ -215,15 +221,63 @@ main :: proc() {
 		os.exit(exit_code(.Missing_Input))
 	}
 
+	dist_rec: beast.Job_Record
+	if distributed && len(job_dir) > 0 {
+		job_guid := filepath.base(strings.trim_right(job_dir, "\\/"))
+		dist_rec = beast.Job_Record{
+			guid     = job_guid,
+			status   = .Running,
+			progress = 0,
+			level    = job_guid,
+			setup    = "bear-dist",
+		}
+		beast.write_job_xml(job_dir, dist_rec)
+		launcher := fmt.tprintf("\"%s\" --distributed \"%s\" \"%s\" \"%s\" \"%s\" \"%s\" \"%s\"",
+			os.args[0], args[0], args[1], args[2], args[3], args[4], args[5])
+		beast.write_job_control_scripts(job_dir, launcher)
+	}
+
 	total_written := 0
-	for cfg_path in configs {
+	for cfg_path, cfg_idx in configs {
+		if distributed && len(job_dir) > 0 {
+			abort_flag, _ := filepath.join({job_dir, "abort.flag"}, context.temp_allocator)
+			if os.exists(abort_flag) {
+				dist_rec.status = .Aborted
+				beast.write_job_xml(job_dir, dist_rec)
+				fmt.eprintln("bear: distributed job aborted via abort.flag")
+				delete(configs)
+				os.exit(exit_code(.None))
+			}
+		}
+
 		res := beast.run_job(cfg_path, job_dir, result_dir, inv.use_dds, explicit_files_xml)
 		if !res.ok {
+			if distributed && len(job_dir) > 0 {
+				dist_rec.status = .Failed
+				beast.write_job_xml(job_dir, dist_rec)
+			}
 			fmt.eprintfln("bear: job failed (%s): %s", cfg_path, res.error_msg)
 			os.exit(exit_code(.Missing_Input))
 		}
 		total_written += res.atlases_written
+
+		if distributed && len(job_dir) > 0 {
+			dist_rec.progress = ((cfg_idx + 1) * 100) / len(configs)
+			beast.write_job_xml(job_dir, dist_rec)
+		}
 	}
+
+	if distributed && len(job_dir) > 0 {
+		dist_rec.status = .Done
+		dist_rec.progress = 100
+		beast.write_job_xml(job_dir, dist_rec)
+		parent_dir := filepath.dir(strings.trim_right(job_dir, "\\/"))
+		if len(parent_dir) > 0 && os.exists(parent_dir) {
+			recs := [1]beast.Job_Record{dist_rec}
+			beast.write_jobs_xml(parent_dir, recs[:])
+		}
+	}
+
 	fmt.printfln("bear %s: completed %d config(s), %d output(s) written", VERSION, len(configs), total_written)
 	delete(configs)
 	os.exit(exit_code(.None))
